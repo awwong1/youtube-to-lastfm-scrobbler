@@ -16,9 +16,9 @@ The reason I keep coming back to (2): the community solution (Web Scrobbler) wor
 
 So rather than asking Last.fm to build it from a blank page, I built the reference implementation:
 
-**https://forgejo.u0.vc/udia/youtube-to-lastfm-scrobbler**
+**https://github.com/awwong1/youtube-to-lastfm-scrobbler**
 
-MIT-licensed, Python, zero runtime dependencies, 28 passing tests. It does the things I think a first-party client would need to own:
+MIT-licensed, Python, zero runtime dependencies, 30 passing tests. It does the things I think a first-party client would need to own:
 
 - a **decision pipeline**: enrich → blacklists → artist/track parsing **with confidence scoring** (low-confidence events are *skipped, not guessed*) → transparent music/non-music classification → **your radio rules** (5-minute slices with `streamid` for long mixes, per the API docs);
 - a **config file that is the “YouTube settings page” from my original post** — what counts, what’s blacklisted, how strict parsing should be;
@@ -38,7 +38,7 @@ Happy to answer anything about the repo — and happy to be told “no” plainl
 
 ## Notes (don’t post these)
 
-- If they push back that forgejo.u0.vc isn’t a “real” hosting home, offer a GitHub mirror — keep the source of truth where it is.
+- The public home is now the GitHub repo (private Forgejo is the source of truth; if they ask for a “real” hosting home, the GitHub link is already the one we post).
 - If they ask “why not just Web Scrobbler?” — because Web Scrobbler puts the policy in the user’s extension settings; the proposal is about who *owns* the policy and the data-quality rules.
 - The radio-slice detail (streamid, 5-min slices) is deliberate: it shows we read their API docs, not just the marketing page.
 - Keep any follow-up under ~300 words. One decision, one sentence of why.
