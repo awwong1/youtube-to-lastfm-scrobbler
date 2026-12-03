@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <g id="note">
+      <line x1="7" y1="-1" x2="7" y2="-32" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/>
+      <line x1="29" y1="-6" x2="29" y2="-37" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/>
+      <polygon points="7,-32 29,-37 29,-28 7,-23" fill="currentColor"/>
+      <ellipse cx="0" cy="0" rx="9.5" ry="7" transform="rotate(-16)" fill="currentColor"/>
+      <ellipse cx="22" cy="-5" rx="9.5" ry="7" transform="rotate(-16 22 -5)" fill="currentColor"/>
+    </g>
+  </defs>
+
+  <!-- App tile -->
+  <rect x="0" y="0" width="512" height="512" rx="116" fill="#181817"/>
+
+  <!-- YouTube play button -->
+  <rect x="48" y="176" width="232" height="168" rx="40" fill="#FF0000"/>
+  <polygon points="138,212 138,308 232,260" fill="#FFFFFF"/>
+
+  <!-- Scrobble arrow -->
+  <line x1="298" y1="260" x2="350" y2="260" stroke="#FFFFFF" stroke-width="11" stroke-linecap="round"/>
+  <polygon points="382,260 350,245 350,275" fill="#FFFFFF"/>
+
+  <!-- The play becomes a scrobble (note) -->
+  <use href="#note" transform="translate(398,244) scale(1.6)" color="#FF4554"/>
+</svg>

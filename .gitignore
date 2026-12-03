@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+dist/
+build/
+
+# uv
+uv.lock.bak
+
+# local config (credentials never committed)
+scrobble.toml
+scrobble.local.toml
+ytlms.db
+client_secret_*.json
+*client_secret*.json
+google-client.json
+*-token.json
+tokens.json
+*.pem
+
+# editors / OS
+.DS_Store
+.idea/
+.vscode/

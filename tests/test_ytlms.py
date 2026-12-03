@@ -1,0 +1,367 @@
+"""Unit tests for the ytlms pipeline (no network, no real credentials)."""
+from __future__ import annotations
+
+import re
+import unittest
+from pathlib import Path
+
+from ytlms import google
+from ytlms.classify import (
+    ACTION_RADIO,
+    ACTION_SCROBBLE,
+    ACTION_SKIP,
+    resolve_borderline,
+    score_event,
+)
+from ytlms.config import Config
+from ytlms.oembed import extract_video_id
+from ytlms.parse import (
+    CONFIDENCE_HIGH,
+    CONFIDENCE_LOW,
+    CONFIDENCE_MEDIUM,
+    clean_title,
+    parse_title,
+)
+from ytlms.pipeline import ScrobbleEvent, Service
+from ytlms.store import Store
+
+
+class FakeLastFM:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, dict]] = []
+
+    def scrobble(self, artist: str, track: str, **kwargs) -> dict:
+        self.calls.append((artist, track, kwargs))
+        return {"scrobbles": 1}
+
+
+def make_service(**config_kwargs) -> tuple[Service, FakeLastFM, Store]:
+    cfg = Config(**config_kwargs) if config_kwargs else Config()
+    store = Store(":memory:")
+    client = FakeLastFM()
+    service = Service(cfg, store, client, enable_google=False)
+    return service, client, store
+
+
+# -- parsing ------------------------------------------------------------------
+
+
+class ParseTest(unittest.TestCase):
+    def test_split_with_channel_match_is_high(self) -> None:
+        parsed = parse_title("Daft Punk - Get Lucky (Official Video)", "Daft Punk")
+        self.assertEqual(parsed.artist, "Daft Punk")
+        self.assertEqual(parsed.track, "Get Lucky")
+        self.assertEqual(parsed.confidence, CONFIDENCE_HIGH)
+
+    def test_split_without_channel_is_medium(self) -> None:
+        parsed = parse_title("Artist Name - Song Title")
+        self.assertEqual(parsed.artist, "Artist Name")
+        self.assertEqual(parsed.track, "Song Title")
+        self.assertEqual(parsed.confidence, CONFIDENCE_MEDIUM)
+
+    def test_en_dash_split(self) -> None:
+        parsed = parse_title("Artist – Title")
+        self.assertEqual((parsed.artist, parsed.track), ("Artist", "Title"))
+        self.assertEqual(parsed.confidence, CONFIDENCE_MEDIUM)
+
+    def test_channel_fallback(self) -> None:
+        parsed = parse_title("Midnight City", "M83")
+        self.assertEqual(parsed.artist, "M83")
+        self.assertEqual(parsed.track, "Midnight City")
+        self.assertEqual(parsed.confidence, CONFIDENCE_MEDIUM)
+
+    def test_title_only_is_low_and_artistless(self) -> None:
+        parsed = parse_title("Some Random Words")
+        self.assertEqual(parsed.confidence, CONFIDENCE_LOW)
+        self.assertEqual(parsed.artist, "")
+
+    def test_clean_strips_official_video_tag(self) -> None:
+        self.assertEqual(clean_title("Song Title (Official Music Video)"), "Song Title")
+
+    def test_clean_strips_pipe_suffix(self) -> None:
+        self.assertEqual(clean_title("Song Title | Official Audio"), "Song Title")
+
+    def test_clean_strips_compound_tags(self) -> None:
+        self.assertEqual(
+            clean_title("Never Gonna Give You Up (Official Video) (4K Remaster)"),
+            "Never Gonna Give You Up",
+        )
+        self.assertEqual(clean_title("Song (HD)"), "Song")
+
+
+# -- classification -----------------------------------------------------------
+
+
+class ClassifyTest(unittest.TestCase):
+    def test_ytm_source_with_duration_scrobbles(self) -> None:
+        verdict = score_event(
+            title="Artist - Song", source="ytm", duration_sec=200
+        )
+        self.assertEqual(verdict.action, ACTION_SCROBBLE)
+
+    def test_reaction_video_skips(self) -> None:
+        verdict = score_event(
+            title="My Reaction to This Album", source="youtube", duration_sec=600
+        )
+        self.assertEqual(verdict.action, ACTION_SKIP)
+
+    def test_long_form_is_radio(self) -> None:
+        verdict = score_event(
+            title="Best 2010s Hits", source="ytm", duration_sec=7200
+        )
+        self.assertEqual(verdict.action, ACTION_RADIO)
+
+    def test_very_short_clip_skips(self) -> None:
+        verdict = score_event(title="Clip", source="youtube", duration_sec=10)
+        self.assertEqual(verdict.action, ACTION_SKIP)
+
+    def test_whitelist_beats_nonmusic_markers(self) -> None:
+        verdict = score_event(
+            title="reaction vlog", is_whitelisted=True, duration_sec=200
+        )
+        self.assertEqual(verdict.action, ACTION_SCROBBLE)
+
+    def test_borderline_follows_policy_default(self) -> None:
+        verdict = score_event(title="Song (Official Audio)", source="manual")
+        self.assertIn("borderline", verdict.reason)
+        self.assertEqual(
+            resolve_borderline(verdict, "scrobble"), ACTION_SCROBBLE
+        )
+        self.assertEqual(resolve_borderline(verdict, "skip"), ACTION_SKIP)
+
+
+# -- youtube duration / url helpers --------------------------------------------
+
+
+class HelpersTest(unittest.TestCase):
+    def test_iso8601_durations(self) -> None:
+        self.assertEqual(google.parse_iso8601_duration("PT4M3S"), 243)
+        self.assertEqual(google.parse_iso8601_duration("PT1H2M30S"), 3750)
+        self.assertEqual(google.parse_iso8601_duration("P1DT2H"), 93600)
+        self.assertEqual(google.parse_iso8601_duration(""), 0)
+
+    def test_video_id_extraction(self) -> None:
+        cases = {
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ": "dQw4w9WgXcQ",
+            "https://youtu.be/dQw4w9WgXcQ?t=10": "dQw4w9WgXcQ",
+            "https://music.youtube.com/watch?v=dQw4w9WgXcQ": "dQw4w9WgXcQ",
+            "dQw4w9WgXcQ": "dQw4w9WgXcQ",
+            "https://www.youtube.com/shorts/abcdefgh123": "abcdefgh123",
+            "not a url with spaces": None,
+            "https://example.com/watch?v=abcdefgh123": None,
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(extract_video_id(raw), expected)
+
+
+# -- store --------------------------------------------------------------------
+
+
+class StoreTest(unittest.TestCase):
+    NOW = 1_000_000.0
+
+    def test_radio_slicing(self) -> None:
+        store = Store(":memory:")
+        due, start, dur = store.radio_due("vid", 300, self.NOW)
+        self.assertTrue(due)
+        self.assertEqual(start, self.NOW)
+
+        due, _, _ = store.radio_due("vid", 300, self.NOW + 30)
+        self.assertFalse(due)
+
+        due, start, dur = store.radio_due("vid", 300, self.NOW + 300)
+        self.assertTrue(due)
+        self.assertEqual(start, self.NOW)
+        self.assertEqual(dur, 300)
+
+    def test_dedupe_window(self) -> None:
+        store = Store(":memory:")
+        store.record_scrobble("Artist", "Track", ts=self.NOW)
+        self.assertTrue(store.recent_scrobble("Artist", "Track", 90, self.NOW + 50))
+        self.assertFalse(store.recent_scrobble("Artist", "Track", 90, self.NOW + 100))
+
+    def test_meta_cache_ttl(self) -> None:
+        store = Store(":memory:")
+        meta = {
+            "video_id": "vid",
+            "title": "T",
+            "channel": "C",
+            "duration_sec": 123,
+            "category_id": "10",
+        }
+        store.put_video_meta(meta, now=self.NOW)
+        self.assertIsNotNone(store.get_video_meta("vid", 3600, self.NOW + 10))
+        self.assertIsNone(store.get_video_meta("vid", 1, self.NOW + 10))
+
+
+# -- end-to-end pipeline -------------------------------------------------------
+
+
+class PipelineTest(unittest.TestCase):
+    NOW = 2_000_000.0
+
+    def test_scrobble_path(self) -> None:
+        service, client, _ = make_service()
+        event = ScrobbleEvent(
+            title="Daft Punk - Get Lucky",
+            channel="Daft Punk",
+            source="ytm",
+            duration_sec=243,
+        )
+        result = service.handle_event(event, now=self.NOW)
+        self.assertEqual(result.action, "scrobbled")
+        self.assertEqual(result.artist, "Daft Punk")
+        self.assertEqual(result.track, "Get Lucky")
+        self.assertEqual(len(client.calls), 1)
+        self.assertEqual(client.calls[0][2]["timestamp"], int(self.NOW))
+
+    def test_duplicate_within_window_skips(self) -> None:
+        service, client, _ = make_service()
+        event = ScrobbleEvent(
+            title="A - B", channel="A", source="ytm", duration_sec=200
+        )
+        first = service.handle_event(event, now=self.NOW)
+        second = service.handle_event(event, now=self.NOW + 20)
+        self.assertEqual(first.action, "scrobbled")
+        self.assertEqual(second.action, "skipped")
+        self.assertIn("duplicate", second.reason)
+        self.assertEqual(len(client.calls), 1)
+
+    def test_low_confidence_parse_skips_by_default(self) -> None:
+        service, client, _ = make_service()
+        event = ScrobbleEvent(title="some random words", source="youtube")
+        result = service.handle_event(event, now=self.NOW)
+        self.assertEqual(result.action, "skipped")
+        self.assertTrue(
+            "low-confidence" in result.reason or "no artist resolvable" in result.reason
+        )
+        self.assertEqual(client.calls, [])
+
+    def test_low_confidence_allowed_when_configured(self) -> None:
+        service, client, _ = make_service(require_confident_parse=False)
+        event = ScrobbleEvent(
+            title="some random words", channel="Someone", source="ytm",
+            duration_sec=200,
+        )
+        result = service.handle_event(event, now=self.NOW)
+        self.assertEqual(result.action, "scrobbled")
+        self.assertEqual(result.artist, "Someone")
+
+    def test_blacklisted_channel_skips(self) -> None:
+        service, client, _ = make_service(
+            blacklist_channels=frozenset({"badchannel"}),
+        )
+        event = ScrobbleEvent(
+            title="Bad Channel - Song", channel="Bad Channel",
+            source="ytm", duration_sec=200,
+        )
+        result = service.handle_event(event, now=self.NOW)
+        self.assertEqual(result.action, "skipped")
+        self.assertIn("blacklisted channel", result.reason)
+        self.assertEqual(client.calls, [])
+
+    def test_blacklisted_title_regex(self) -> None:
+        service, client, _ = make_service(
+            blacklist_title_patterns=(re.compile(r"reaction", re.I),),
+        )
+        event = ScrobbleEvent(
+            title="A - B (reaction)", channel="A", source="ytm", duration_sec=200
+        )
+        result = service.handle_event(event, now=self.NOW)
+        self.assertEqual(result.action, "skipped")
+        self.assertIn("blacklisted title", result.reason)
+
+    def test_radio_flow_slices_over_time(self) -> None:
+        service, client, _ = make_service()
+        event = ScrobbleEvent(
+            title="Best 2010s Hits Mix", channel="Mixes", source="ytm",
+            duration_sec=7200,  # no video_id: fully hermetic, no enrichment
+        )
+        r1 = service.handle_event(event, now=self.NOW)
+        r2 = service.handle_event(event, now=self.NOW + 60)
+        r3 = service.handle_event(event, now=self.NOW + 360)
+        self.assertEqual(r1.action, "radio-scrobble")
+        self.assertEqual(r2.action, "pending-radio")
+        self.assertEqual(r3.action, "radio-scrobble")
+        self.assertEqual(len(client.calls), 2)
+        self.assertEqual(
+            client.calls[1][2]["streamid"], "track:Mixes|Best 2010s Hits Mix"
+        )
+        self.assertEqual(client.calls[1][2]["timestamp"], int(self.NOW))
+
+    def test_dry_run_makes_no_calls(self) -> None:
+        service, client, _ = make_service()
+        event = ScrobbleEvent(
+            title="A - B", channel="A", source="ytm", duration_sec=200
+        )
+        result = service.handle_event(event, dry_run=True, now=self.NOW)
+        self.assertEqual(result.action, "would-scrobble")
+        self.assertEqual(client.calls, [])
+
+    def test_google_enrichment_and_cache(self) -> None:
+        service, client, store = make_service()
+        service.enable_google = True
+        calls: list[str] = []
+        real = google.fetch_video_meta
+
+        def fake(video_id: str, credentials_json: str | None = None) -> dict:
+            calls.append(video_id)
+            return {
+                "video_id": video_id,
+                "title": "Artist - Track",
+                "channel": "Artist",
+                "duration_sec": 200,
+                "category_id": "10",
+                "category": "Music",
+            }
+
+        google.fetch_video_meta = fake
+        try:
+            event = ScrobbleEvent(video_id="vid1", source="ytm")
+            result = service.handle_event(event, now=self.NOW)
+            self.assertEqual(result.action, "scrobbled")
+            self.assertEqual(result.artist, "Artist")
+            self.assertEqual(result.meta["meta_source"], "google")
+            # second event for the same video must come from cache
+            service.handle_event(ScrobbleEvent(video_id="vid1", source="ytm"),
+                                now=self.NOW + 100)
+            self.assertEqual(calls, ["vid1"])
+            self.assertIsNotNone(store.get_video_meta("vid1", 3600, self.NOW + 5))
+        finally:
+            google.fetch_video_meta = real
+
+    def test_config_file_loading(self) -> None:
+        import tempfile
+        import tomllib
+
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".toml", delete=False
+        ) as fh:
+            fh.write(
+                """
+[policy]
+default = "skip"
+require_confident_parse = false
+[blacklist]
+channels = ["Bad Channel"]
+title_regex = ["^.*vlog.*"]
+[whitelist]
+channels = ["Good Channel"]
+"""
+            )
+            path = fh.name
+        try:
+            cfg = Config.load(path)
+            self.assertEqual(cfg.default, "skip")
+            self.assertFalse(cfg.require_confident_parse)
+            self.assertTrue(cfg.is_blacklisted_channel("bad channel "))
+            self.assertTrue(cfg.title_is_blacklisted("my vlog about life"))
+            self.assertTrue(cfg.is_whitelisted_channel("Good Channel"))
+            self.assertFalse(cfg.is_whitelisted_channel("Other"))
+        finally:
+            Path(path).unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

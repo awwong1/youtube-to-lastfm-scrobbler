@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 220" width="760" height="220">
+  <defs>
+    <!-- Beamed eighth-note pair, drawn in a ~38x38 unit box around the origin -->
+    <g id="note">
+      <line x1="7" y1="-1" x2="7" y2="-32" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/>
+      <line x1="29" y1="-6" x2="29" y2="-37" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/>
+      <polygon points="7,-32 29,-37 29,-28 7,-23" fill="currentColor"/>
+      <ellipse cx="0" cy="0" rx="9.5" ry="7" transform="rotate(-16)" fill="currentColor"/>
+      <ellipse cx="22" cy="-5" rx="9.5" ry="7" transform="rotate(-16 22 -5)" fill="currentColor"/>
+    </g>
+  </defs>
+
+  <!-- YouTube play button -->
+  <rect x="40" y="44" width="136" height="98" rx="26" fill="#FF0000"/>
+  <polygon points="96,66 96,120 142,93" fill="#FFFFFF"/>
+
+  <!-- Scrobble arrow -->
+  <line x1="196" y1="93" x2="416" y2="93" stroke="#181817" stroke-width="6" stroke-linecap="round"/>
+  <polygon points="446,93 418,78 418,108" fill="#181817"/>
+
+  <!-- Plays flying along the way, growing (in Last.fm red) -->
+  <use href="#note" transform="translate(216,72) scale(0.5)"  color="#E32128"/>
+  <use href="#note" transform="translate(292,56) scale(0.7)"  color="#E32128"/>
+  <use href="#note" transform="translate(366,70) scale(0.9)"  color="#E32128"/>
+
+  <!-- last.fm wordmark -->
+  <text x="472" y="116" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif"
+        font-size="80" font-weight="700" letter-spacing="-2" fill="#181817">last.fm</text>
+
+  <!-- Tagline -->
+  <text x="374" y="186" text-anchor="middle"
+        font-family="'Helvetica Neue', Helvetica, Arial, sans-serif"
+        font-size="21" font-weight="600" letter-spacing="7" fill="#6E6E6E">SCROBBLER</text>
+</svg>

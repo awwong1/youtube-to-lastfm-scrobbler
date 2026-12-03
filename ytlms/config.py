@@ -1,0 +1,186 @@
+"""Configuration loading for ytlms.
+
+Precedence (highest wins):
+  1. Environment variables: YTLMS_API_KEY, YTLMS_SESSION_KEY, YTLMS_CONFIG
+  2. Config file: $YTLMS_CONFIG, then ./scrobble.toml,
+     then ~/.config/ytlms/scrobble.toml
+  3. Built-in defaults (see DEFAULTS)
+
+The config file is deliberately small and TOML-based so it can double as
+the schema for a future "YouTube scrobble settings page" in an official
+client: everything a user might want to tune lives here.
+"""
+from __future__ import annotations
+
+import os
+import re
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+
+DEFAULTS: dict = {
+    "lastfm": {"api_key": "", "session_key": ""},
+    "policy": {
+        # What to do with borderline (low-signal) events: "scrobble" or "skip".
+        "default": "scrobble",
+        # Skip the event if we cannot resolve artist+track with confidence.
+        "require_confident_parse": True,
+        # Ignore clips shorter than this (only when duration is known).
+        "min_duration_sec": 30,
+        # Longer than this -> treat as a mix/radio and slice per Last.fm rules.
+        "max_track_duration_sec": 1800,
+        # Slice length for radio scrobbling (Last.fm recommends 5 minutes).
+        "radio_slice_sec": 300,
+        # Do not re-scrobble the same artist+track within this window.
+        "dedupe_window_sec": 90,
+    },
+    "google": {
+        # Path to the OAuth client JSON (default: ~/.config/ytlms/client_secret_*.json).
+        "credentials_json": "",
+        "scope": "https://www.googleapis.com/auth/youtube.readonly",
+        # Re-fetch video metadata from the YouTube API after this long.
+        "meta_cache_ttl_sec": 86400,
+    },
+    "blacklist": {
+        "video_ids": [],
+        "channels": [],
+        "title_regex": [],
+    },
+    "whitelist": {
+        # Channels whose videos should always scrobble (artist = channel).
+        "channels": [],
+    },
+}
+
+
+def _deep_merge(base: dict, override: dict) -> dict:
+    out = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = _deep_merge(out[key], value)
+        else:
+            out[key] = value
+    return out
+
+
+def candidate_paths() -> list[Path]:
+    paths: list[Path] = []
+    env = os.environ.get("YTLMS_CONFIG")
+    if env:
+        paths.append(Path(env).expanduser())
+    paths.append(Path("scrobble.toml"))
+    paths.append(Path.home() / ".config" / "ytlms" / "scrobble.toml")
+    return paths
+
+
+def find_config_file() -> Path | None:
+    for path in candidate_paths():
+        if path.is_file():
+            return path
+    return None
+
+
+def _channel_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+@dataclass
+class Config:
+    # lastfm credentials
+    api_key: str = ""
+    session_key: str = ""
+
+    # policy
+    default: str = "scrobble"
+    require_confident_parse: bool = True
+    min_duration_sec: int = 30
+    max_track_duration_sec: int = 1800
+    radio_slice_sec: int = 300
+    dedupe_window_sec: int = 90
+
+    # google oauth
+    google_credentials_json: str = ""
+    google_scope: str = "https://www.googleapis.com/auth/youtube.readonly"
+    meta_cache_ttl_sec: int = 86400
+
+    # blacklists
+    blacklist_video_ids: frozenset[str] = frozenset()
+    blacklist_channels: frozenset[str] = frozenset()
+    blacklist_title_patterns: tuple[re.Pattern, ...] = ()
+
+    # whitelists
+    whitelist_channels: frozenset[str] = frozenset()
+
+    # where the file was loaded from (None = defaults/env only)
+    source: str | None = None
+
+    @classmethod
+    def load(cls, path: str | Path | None = None) -> "Config":
+        file = Path(path).expanduser() if path else find_config_file()
+        data: dict = {}
+        source: str | None = None
+        if file is not None and file.is_file():
+            with file.open("rb") as fh:
+                data = tomllib.load(fh)
+            source = str(file)
+        elif path is not None:
+            raise FileNotFoundError(f"config file not found: {file}")
+
+        merged = _deep_merge(DEFAULTS, data)
+        lastfm = merged["lastfm"]
+        google = merged.get("google", {})
+        policy = merged["policy"]
+        blacklist = merged["blacklist"]
+        whitelist = merged["whitelist"]
+
+        api_key = os.environ.get("YTLMS_API_KEY", "").strip() or str(
+            lastfm.get("api_key", "")
+        ).strip()
+        session_key = os.environ.get("YTLMS_SESSION_KEY", "").strip() or str(
+            lastfm.get("session_key", "")
+        ).strip()
+
+        def _keyset(names: list) -> frozenset[str]:
+            return frozenset(_channel_key(str(n)) for n in names if str(n).strip())
+
+        patterns: list[re.Pattern] = []
+        for raw in blacklist.get("title_regex", []):
+            try:
+                patterns.append(re.compile(str(raw), re.IGNORECASE))
+            except re.error as exc:
+                raise ValueError(
+                    f"invalid blacklist title_regex {raw!r}: {exc}"
+                ) from None
+
+        return cls(
+            api_key=api_key,
+            session_key=session_key,
+            google_credentials_json=str(google.get("credentials_json", "")).strip(),
+            google_scope=str(google.get("scope", "")).strip()
+            or "https://www.googleapis.com/auth/youtube.readonly",
+            meta_cache_ttl_sec=int(google.get("meta_cache_ttl_sec", 86400)),
+            default=str(policy.get("default", "scrobble")).lower(),
+            require_confident_parse=bool(
+                policy.get("require_confident_parse", True)
+            ),
+            min_duration_sec=int(policy.get("min_duration_sec", 30)),
+            max_track_duration_sec=int(policy.get("max_track_duration_sec", 1800)),
+            radio_slice_sec=int(policy.get("radio_slice_sec", 300)),
+            dedupe_window_sec=int(policy.get("dedupe_window_sec", 90)),
+            blacklist_video_ids=frozenset(
+                str(v) for v in blacklist.get("video_ids", [])
+            ),
+            blacklist_channels=_keyset(blacklist.get("channels", [])),
+            blacklist_title_patterns=tuple(patterns),
+            whitelist_channels=_keyset(whitelist.get("channels", [])),
+            source=source,
+        )
+
+    def is_blacklisted_channel(self, name: str) -> bool:
+        return _channel_key(name) in self.blacklist_channels
+
+    def is_whitelisted_channel(self, name: str) -> bool:
+        return _channel_key(name) in self.whitelist_channels
+
+    def title_is_blacklisted(self, title: str) -> bool:
+        return any(p.search(title) for p in self.blacklist_title_patterns)

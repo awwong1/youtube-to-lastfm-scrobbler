@@ -1,0 +1,270 @@
+"""The pipeline: turn a raw playback event into a Last.fm scrobble decision.
+
+This is the "brain" of the project and the part a first-party Last.fm client
+would own centrally. Order of operations:
+
+  1. Enrich  -- fill title/channel/duration/category from the YouTube Data
+                API (OAuth, cached) or oEmbed (keyless) when the client only
+                sent a video ID / URL.
+  2. Policy  -- hard blacklists (video ID, channel, title regex).
+  3. Parse   -- title -> (artist, track) with a confidence score.
+  4. Classify-- music vs. non-music, track vs. radio (long-form slicing).
+  5. Execute -- dedupe, then scrobble (or a radio slice) via the Last.fm API.
+
+Every decision returns a human-readable reason; `--dry-run` executes nothing.
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+
+from ytlms import google, oembed
+from ytlms.classify import ACTION_RADIO, ACTION_SCROBBLE, resolve_borderline, score_event
+from ytlms.config import Config
+from ytlms.lastfm import LastFM, LastFMError
+from ytlms.parse import CONFIDENCE_LOW, parse_title
+from ytlms.store import Store
+
+SCROBBLED = "scrobbled"
+RADIO_SCROBBLE = "radio-scrobble"
+PENDING_RADIO = "pending-radio"
+WOULD_SCROBBLE = "would-scrobble"
+WOULD_RADIO = "would-radio-scrobble"
+SKIPPED = "skipped"
+
+
+@dataclass
+class ScrobbleEvent:
+    """A playback sighting from any client (userscript, CLI, official app)."""
+
+    title: str = ""
+    channel: str = ""
+    video_id: str = ""
+    duration_sec: int | None = None
+    category: str = ""
+    source: str = "manual"  # "ytm" | "youtube" | "manual" | ...
+    url: str = ""
+
+
+@dataclass(frozen=True)
+class Result:
+    action: str
+    reason: str
+    artist: str = ""
+    track: str = ""
+    dry_run: bool = False
+    meta: dict = field(default_factory=dict)
+
+    def as_dict(self) -> dict:
+        return {
+            "action": self.action,
+            "reason": self.reason,
+            "artist": self.artist,
+            "track": self.track,
+            "dry_run": self.dry_run,
+            "meta": self.meta,
+        }
+
+
+class Service:
+    """Binds config + state + (optional) clients into a scrobble engine."""
+
+    def __init__(
+        self,
+        config: Config,
+        store: Store,
+        lastfm: LastFM | None = None,
+        enable_google: bool = True,
+    ):
+        self.config = config
+        self.store = store
+        self.lastfm = lastfm
+        self.enable_google = enable_google
+
+    # -- metadata enrichment -------------------------------------------------
+
+    def enrich(self, event: ScrobbleEvent) -> tuple[ScrobbleEvent, dict]:
+        """Fill missing fields from the best available source, with cache."""
+        now = time.time()
+        if not event.video_id and event.url:
+            event.video_id = oembed.extract_video_id(event.url) or ""
+
+        if event.video_id:
+            cached = self.store.get_video_meta(
+                event.video_id, self.config.meta_cache_ttl_sec, now
+            )
+            if cached:
+                return self._merge(event, cached), {"meta_source": "cache"}
+
+            meta: dict | None = None
+            meta_source = "oembed"
+            if self.enable_google:
+                try:
+                    meta = google.fetch_video_meta(
+                        event.video_id, self.config.google_credentials_json
+                    )
+                    meta_source = "google"
+                except Exception:  # noqa: BLE001 - fall through to oEmbed
+                    meta = None
+            if meta is None:
+                try:
+                    meta = oembed.fetch_oembed(event.video_id)
+                except RuntimeError:
+                    meta = None
+            if meta:
+                meta.setdefault("category_id", "")
+                self.store.put_video_meta(meta, now)
+                return self._merge(event, meta), {"meta_source": meta_source}
+        return event, {"meta_source": "client"}
+
+    @staticmethod
+    def _merge(event: ScrobbleEvent, meta: dict) -> ScrobbleEvent:
+        return ScrobbleEvent(
+            title=event.title or meta.get("title", ""),
+            channel=event.channel or meta.get("channel", ""),
+            video_id=event.video_id or meta.get("video_id", ""),
+            duration_sec=event.duration_sec or meta.get("duration_sec"),
+            category=event.category
+            or google.CATEGORY_NAMES.get(meta.get("category_id", ""), ""),
+            source=event.source,
+            url=event.url,
+        )
+
+    # -- main entry point -----------------------------------------------------
+
+    def handle_event(
+        self, event: ScrobbleEvent, *, dry_run: bool = False, now: float | None = None
+    ) -> Result:
+        cfg = self.config
+        now = now if now is not None else time.time()
+        event, meta_info = self.enrich(event)
+
+        # 2. Hard blacklists.
+        if event.video_id and event.video_id in cfg.blacklist_video_ids:
+            return Result(SKIPPED, "blacklisted video_id", dry_run=dry_run, meta=meta_info)
+        if cfg.is_blacklisted_channel(event.channel):
+            return Result(
+                SKIPPED, f"blacklisted channel: {event.channel}",
+                dry_run=dry_run, meta=meta_info,
+            )
+        if cfg.title_is_blacklisted(event.title):
+            return Result(SKIPPED, "blacklisted title pattern", dry_run=dry_run, meta=meta_info)
+
+        # 3. Parse.
+        parsed = parse_title(event.title, event.channel)
+        if not parsed.artist:
+            return Result(
+                SKIPPED, f"no artist resolvable (parse: {parsed.method})",
+                dry_run=dry_run, meta=meta_info,
+            )
+        if cfg.require_confident_parse and parsed.confidence == CONFIDENCE_LOW:
+            return Result(
+                SKIPPED,
+                f"low-confidence parse ({parsed.method}); set "
+                "require_confident_parse=false to allow",
+                artist=parsed.artist, track=parsed.track,
+                dry_run=dry_run, meta=meta_info,
+            )
+
+        # 4. Classify.
+        verdict = score_event(
+            title=event.title,
+            channel=event.channel,
+            source=event.source,
+            category=event.category,
+            duration_sec=event.duration_sec,
+            is_whitelisted=cfg.is_whitelisted_channel(event.channel),
+            max_track_duration_sec=cfg.max_track_duration_sec,
+            min_duration_sec=cfg.min_duration_sec,
+        )
+        action = resolve_borderline(verdict, cfg.default)
+        if action not in (ACTION_SCROBBLE, ACTION_RADIO):
+            return Result(
+                SKIPPED, verdict.reason, artist=parsed.artist, track=parsed.track,
+                dry_run=dry_run, meta=meta_info,
+            )
+
+        # 5. Execute.
+        if action == ACTION_RADIO:
+            return self._radio(
+                parsed.artist, parsed.track, event, dry_run=dry_run, now=now, meta=meta_info
+            )
+        return self._track(
+            parsed.artist, parsed.track, event, dry_run=dry_run, now=now, meta=meta_info
+        )
+
+    # -- execution paths -------------------------------------------------------
+
+    def _track(
+        self, artist: str, track: str, event: ScrobbleEvent,
+        *, dry_run: bool, now: float, meta: dict,
+    ) -> Result:
+        cfg = self.config
+        if self.store.recent_scrobble(artist, track, cfg.dedupe_window_sec, now):
+            return Result(
+                SKIPPED, f"duplicate within {cfg.dedupe_window_sec}s",
+                artist=artist, track=track, dry_run=dry_run, meta=meta,
+            )
+        if dry_run:
+            return Result(
+                WOULD_SCROBBLE, "dry run; no Last.fm call made",
+                artist=artist, track=track, dry_run=True, meta=meta,
+            )
+        self._require_client()
+        self.lastfm.scrobble(  # type: ignore[union-attr]
+            artist, track,
+            timestamp=int(now),
+            duration=event.duration_sec,
+        )
+        self.store.record_scrobble(
+            artist, track, ts=now, video_id=event.video_id,
+            duration=event.duration_sec, source=event.source,
+        )
+        return Result(
+            SCROBBLED, "ok", artist=artist, track=track, dry_run=False, meta=meta
+        )
+
+    def _radio(
+        self, artist: str, track: str, event: ScrobbleEvent,
+        *, dry_run: bool, now: float, meta: dict,
+    ) -> Result:
+        cfg = self.config
+        key = event.video_id or f"track:{artist}|{track}"
+        due, slice_start, slice_duration = self.store.radio_due(
+            key, cfg.radio_slice_sec, now
+        )
+        if not due:
+            return Result(
+                PENDING_RADIO,
+                f"radio: next slice due in {cfg.radio_slice_sec}s",
+                artist=artist, track=track, dry_run=dry_run, meta=meta,
+            )
+        if dry_run:
+            return Result(
+                WOULD_RADIO,
+                f"radio slice {slice_duration}s (dry run)",
+                artist=artist, track=track, dry_run=True, meta=meta,
+            )
+        self._require_client()
+        self.lastfm.scrobble(  # type: ignore[union-attr]
+            artist, track,
+            timestamp=int(slice_start),
+            duration=slice_duration,
+            streamid=key,
+        )
+        self.store.record_scrobble(
+            artist, track, ts=now, video_id=key,
+            duration=slice_duration, source=f"radio:{event.source}",
+        )
+        return Result(
+            RADIO_SCROBBLE,
+            f"radio slice {slice_duration}s (streamid={key})",
+            artist=artist, track=track, dry_run=False, meta=meta,
+        )
+
+    def _require_client(self) -> None:
+        if self.lastfm is None:
+            raise LastFMError(
+                "no Last.fm API credentials configured. Set [lastfm] api_key "
+                "(and session_key) in your config, or use --dry-run."
+            )

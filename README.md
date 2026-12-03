@@ -1,0 +1,161 @@
+<p align="center">
+  <img src="assets/logo.png" alt="ytlms — YouTube to last.fm scrobbler" width="520"/>
+</p>
+
+# ytlms — a reference YouTube → Last.fm scrobbler
+
+A working reference implementation of what a first-party “YouTube scrobble
+source” for Last.fm would look like. Built in response to
+[“YouTube as a Scrobble Source” on the Last.fm support forum](https://support.last.fm/t/youtube-as-a-scrobble-source/121322).
+
+**MIT-licensed. Python 3.11+. Zero runtime dependencies (stdlib only).**
+
+## Why this project exists
+
+Scrobbling from YouTube is possible today (e.g. via the Web Scrobbler
+extension), but the hard part — *what should count as a scrobble, and how do
+we get artist/track out of a video title* — is left to every individual user.
+That is where data-quality risk lives: 8-hour mixes, vlogs, unknown artists,
+`“Artist – Title”` vs `“Song (Cover by Someone)”`.
+
+`ytlms` moves that decision logic out of the user and into a small,
+testable, centrally-owned pipeline:
+
+```
+ thin clients (any platform)                the brain (one place)
+ ┌─────────────┐   ┌─────────────┐         ┌──────────────────────────────┐
+ │ YT Music    │   │ CLI:        │         │  ytlms service               │
+ │ userscript  ├───┤ ytlms       ├────┐    │  1 enrich  (YouTube API/OAuth│
+ └─────────────┘   │ scrobble    │    │    │     or keyless oEmbed,      │
+                   └─────────────┘    ├────┤     cached)                 │
+ ┌─────────────┐                      │    │  2 policy  (blacklists)      │
+ │ future:     │                      ▼    │  3 parse   (artist/track +   │
+ │ Android/    │             ┌─────────────┴─┐  confidence)               │
+ │ iOS/official│             │ POST /intake  │  4 classify (music?,       │
+ └─────────────┘             │ (loopback)    │  track vs radio)           │
+                             └───────────────┘  5 execute (dedupe,        │
+                                               Last.fm scrobble/radio)   │
+                                               └────────────┬─────────────┘
+                                                            ▼
+                                                     Last.fm API
+```
+
+The clients are ~80 lines of dumb code; the policy, parsing, classification,
+radio slicing, and dedupe all live in the service. That is the shape of the
+feature: small, bounded, and mostly about *policy*, which is exactly the part
+a first-party client could own.
+
+## What it does today
+
+- **Decision pipeline** (`ytlms/pipeline.py`): enrich → blacklists →
+  artist/track parsing with **confidence scoring** (low-confidence events are
+  *skipped, not guessed*) → transparent music/non-music classification →
+  **Last.fm radio rules** for long mixes (5-minute slices with `streamid`).
+- **Google OAuth (desktop, PKCE + loopback)** for authoritative metadata:
+  exact title, channel, duration, category (`videos.list`, 1 API unit,
+  cached 24h). Requests the **read-only scope only**. Works with zero Google
+  setup too, via keyless [oEmbed](https://www.youtube.com/oembed) fallback.
+- **Config file = the “YouTube settings page”** I proposed in the forum
+  thread: what counts, what’s blacklisted, how strict parsing is
+  ([sample](ytlms/cli.py) — `ytlms init`).
+- **Thin clients**: a Tampermonkey userscript for YouTube Music web
+  ([userscript/ytm-scrobbler.user.js](userscript/ytm-scrobbler.user.js)), a
+  CLI, and a loopback intake server.
+- **28 unit tests**, hermetic (no network), covering parsing,
+  classification, radio slicing, dedupe, blacklists, and the full pipeline.
+
+## Quickstart
+
+```bash
+# 1. set up (Python 3.11+; uv recommended)
+uv venv && uv pip install -e .
+
+# 2. configure
+ytlms init                      # writes ./scrobble.toml (add Last.fm api_key)
+# OAuth client: create a **Desktop app** client in the Google Cloud Console
+# (loopback flow is the documented mechanism for that client type) and put
+# the downloaded JSON in ~/.config/ytlms/ — it is auto-discovered.
+ytlms auth google               # browser OAuth flow, read-only scope,
+                                # token cached at ~/.config/ytlms/ (0600)
+
+# 3. try it (dry-run first — nothing is sent to Last.fm)
+ytlms check  "https://www.youtube.com/watch?v=..."
+ytlms scrobble "https://www.youtube.com/watch?v=..."
+
+# 4. run the server + install the userscript, then listen on YouTube Music
+ytlms serve
+```
+
+Every decision prints a machine- and human-readable reason, e.g.:
+
+```json
+{
+  "action": "scrobbled",
+  "reason": "ok",
+  "artist": "Daft Punk",
+  "track": "Get Lucky",
+  "meta": { "meta_source": "google" }
+}
+```
+
+## Configuration reference
+
+| key | default | meaning |
+|---|---|---|
+| `lastfm.api_key` / `session_key` | — | Last.fm API credentials (or `YTLMS_API_KEY` / `YTLMS_SESSION_KEY`) |
+| `google.credentials_json` | auto-discover `~/.config/ytlms/client_secret_*.json` | OAuth client JSON |
+| `google.scope` | `youtube.readonly` | only the read-only scope is requested |
+| `policy.default` | `scrobble` | what to do with borderline (low-signal) events |
+| `policy.require_confident_parse` | `true` | skip when artist/track is a low-confidence guess |
+| `policy.max_track_duration_sec` | `1800` | longer → treated as a mix, scrobbled as radio slices |
+| `policy.radio_slice_sec` | `300` | Last.fm radio rule: 5-minute slices |
+| `policy.dedupe_window_sec` | `90` | don’t re-scrobble the same track within this window |
+| `blacklist.video_ids/channels/title_regex` | empty | hard skips, checked first |
+| `whitelist.channels` | empty | always scrobble; artist = channel |
+
+## Security model
+
+- OAuth client JSON and token cache live **outside the repository**
+  (`~/.config/ytlms/`, mode `0600`); both patterns are gitignored.
+- Only the `youtube.readonly` scope is ever requested — a scrobbler should
+  never be able to mutate your YouTube account.
+- OAuth uses the **loopback redirect** documented for Desktop app clients
+  (RFC 8252 §7.3): `http://127.0.0.1:<port>`, OS-chosen free port, PKCE,
+  state validation, `prompt=consent` for the initial refresh token. A
+  Web-application client can also be used if its exact callback URI is
+  registered (`ytlms auth google --port 8787` + register
+  `http://127.0.0.1:8787`); `ytlms auth google` warns if it detects a
+  web-type client.
+- The intake server binds to `127.0.0.1` only.
+- Secrets are never logged; token-endpoint errors redact the client secret.
+
+## Tests
+
+```bash
+uv run python -m unittest discover -s tests -v
+```
+
+## Roadmap
+
+- Now-playing (`track.update`) alongside scrobbling
+- Android/iOS clients via the same `/intake` contract (media-session hooks)
+- A learned music/non-music classifier behind `classify.py` (the interface
+  is already isolated for this)
+- Per-channel rules and “only scrobble from these playlists”
+- A signed browser-extension build of the userscript
+
+## What I’d ask of Last.fm
+
+1. Treat *“first-party scrobble client with per-user policy (blacklists,
+   parse strictness)”* as a feature request with a real decision — yes, no,
+   or not-now are all fine.
+2. If it’s a no, one sentence of *why* (data quality? ToS? resourcing?) so
+   the community can focus on the right gap.
+
+This repository exists to show that the interesting 90% — parsing,
+classification, policy, radio handling — is well-bounded and testable, and
+that the clients around it are trivially thin.
+
+## License
+
+[MIT](LICENSE) © Alex Wong
