@@ -8,6 +8,7 @@ video per TTL, not per scrobble tick).
 from __future__ import annotations
 
 import sqlite3
+import threading
 import time
 
 _SCHEMA = """
@@ -41,13 +42,25 @@ CREATE TABLE IF NOT EXISTS video_meta (
 
 
 class Store:
+    """Thread-safe SQLite state.
+
+    The intake server handles each request in its own thread
+    (ThreadingHTTPServer), so the connection is opened with
+    check_same_thread=False and every operation is serialized with a
+    lock — that also keeps radio-due check-and-set atomic, which is what
+    prevents double-scrobbling when two beats arrive at once.
+    """
+
     def __init__(self, path: str = ":memory:"):
-        self.conn = sqlite3.connect(path)
-        self.conn.executescript(_SCHEMA)
-        self.conn.commit()
+        self.conn = sqlite3.connect(path, check_same_thread=False)
+        self._lock = threading.Lock()
+        with self._lock:
+            self.conn.executescript(_SCHEMA)
+            self.conn.commit()
 
     def close(self) -> None:
-        self.conn.close()
+        with self._lock:
+            self.conn.close()
 
     # -- history / dedupe ---------------------------------------------------
 
@@ -61,21 +74,23 @@ class Store:
         duration: int | None = None,
         source: str = "",
     ) -> None:
-        self.conn.execute(
-            "INSERT INTO scrobbles (ts, artist, track, video_id, duration, source)"
-            " VALUES (?, ?, ?, ?, ?, ?)",
-            (ts if ts is not None else time.time(), artist, track,
-             video_id, duration, source),
-        )
-        self.conn.commit()
+        with self._lock:
+            self.conn.execute(
+                "INSERT INTO scrobbles (ts, artist, track, video_id, duration, source)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (ts if ts is not None else time.time(), artist, track,
+                 video_id, duration, source),
+            )
+            self.conn.commit()
 
     def recent_scrobble(
         self, artist: str, track: str, window_sec: int, now: float
     ) -> bool:
-        row = self.conn.execute(
-            "SELECT MAX(ts) FROM scrobbles WHERE artist = ? AND track = ? AND ts > ?",
-            (artist, track, now - window_sec),
-        ).fetchone()
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT MAX(ts) FROM scrobbles WHERE artist = ? AND track = ? AND ts > ?",
+                (artist, track, now - window_sec),
+            ).fetchone()
         return row is not None and row[0] is not None
 
     # -- radio slicing ------------------------------------------------------
@@ -93,22 +108,24 @@ class Store:
         the scrobble covers the elapsed window starting at the previous
         slice timestamp.
         """
-        row = self.conn.execute(
-            "SELECT started_ts, last_slice_ts FROM radio WHERE key = ?", (key,)
-        ).fetchone()
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT started_ts, last_slice_ts FROM radio WHERE key = ?", (key,)
+            ).fetchone()
 
-        if row is None:
-            self._set_radio(key, now, now)
-            return True, now, slice_sec
+            if row is None:
+                self._set_radio(key, now, now)
+                return True, now, slice_sec
 
-        started, last_slice = row
-        if now - last_slice >= slice_sec:
-            self._set_radio(key, started, now)
-            elapsed = int(max(1, min(now - last_slice, slice_sec * 4)))
-            return True, last_slice, elapsed
-        return False, None, None
+            started, last_slice = row
+            if now - last_slice >= slice_sec:
+                self._set_radio(key, started, now)
+                elapsed = int(max(1, min(now - last_slice, slice_sec * 4)))
+                return True, last_slice, elapsed
+            return False, None, None
 
     def _set_radio(self, key: str, started: float, last_slice: float) -> None:
+        """Caller must hold self._lock."""
         self.conn.execute(
             "INSERT INTO radio (key, started_ts, last_slice_ts) VALUES (?, ?, ?)"
             " ON CONFLICT(key) DO UPDATE SET started_ts = excluded.started_ts,"
@@ -120,11 +137,12 @@ class Store:
     # -- video metadata cache -----------------------------------------------
 
     def get_video_meta(self, video_id: str, ttl_sec: int, now: float) -> dict | None:
-        row = self.conn.execute(
-            "SELECT fetched_ts, title, channel, duration_sec, category_id"
-            " FROM video_meta WHERE video_id = ?",
-            (video_id,),
-        ).fetchone()
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT fetched_ts, title, channel, duration_sec, category_id"
+                " FROM video_meta WHERE video_id = ?",
+                (video_id,),
+            ).fetchone()
         if row is None or now - row[0] > ttl_sec:
             return None
         return {
@@ -136,20 +154,21 @@ class Store:
         }
 
     def put_video_meta(self, meta: dict, now: float | None = None) -> None:
-        self.conn.execute(
-            "INSERT INTO video_meta (video_id, fetched_ts, title, channel,"
-            " duration_sec, category_id) VALUES (?, ?, ?, ?, ?, ?)"
-            " ON CONFLICT(video_id) DO UPDATE SET fetched_ts = excluded.fetched_ts,"
-            " title = excluded.title, channel = excluded.channel,"
-            " duration_sec = excluded.duration_sec,"
-            " category_id = excluded.category_id",
-            (
-                meta["video_id"],
-                now if now is not None else time.time(),
-                meta.get("title", ""),
-                meta.get("channel", ""),
-                meta.get("duration_sec"),
-                meta.get("category_id", ""),
-            ),
-        )
-        self.conn.commit()
+        with self._lock:
+            self.conn.execute(
+                "INSERT INTO video_meta (video_id, fetched_ts, title, channel,"
+                " duration_sec, category_id) VALUES (?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT(video_id) DO UPDATE SET fetched_ts = excluded.fetched_ts,"
+                " title = excluded.title, channel = excluded.channel,"
+                " duration_sec = excluded.duration_sec,"
+                " category_id = excluded.category_id",
+                (
+                    meta["video_id"],
+                    now if now is not None else time.time(),
+                    meta.get("title", ""),
+                    meta.get("channel", ""),
+                    meta.get("duration_sec"),
+                    meta.get("category_id", ""),
+                ),
+            )
+            self.conn.commit()

@@ -181,6 +181,33 @@ class StoreTest(unittest.TestCase):
         self.assertTrue(store.recent_scrobble("Artist", "Track", 90, self.NOW + 50))
         self.assertFalse(store.recent_scrobble("Artist", "Track", 90, self.NOW + 100))
 
+    def test_thread_safe_access(self) -> None:
+        # The intake server uses one thread per request; the store must work
+        # from any thread (this used to raise sqlite3.ProgrammingError).
+        import threading
+
+        store = Store(":memory:")
+        errors: list[BaseException] = []
+
+        def worker(n: int) -> None:
+            try:
+                store.record_scrobble("A", f"T{n}", ts=self.NOW + n)
+                store.recent_scrobble("A", f"T{n}", 90, self.NOW + n)
+                store.radio_due(f"mix{n}", 300, self.NOW + n)
+                store.put_video_meta(
+                    {"video_id": f"v{n}", "title": "t", "channel": "c"}, now=self.NOW
+                )
+                store.get_video_meta(f"v{n}", 3600, self.NOW)
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+
     def test_meta_cache_ttl(self) -> None:
         store = Store(":memory:")
         meta = {

@@ -10,6 +10,28 @@ source” for Last.fm would look like. Built in response to
 
 **MIT-licensed. Python 3.11+. Zero runtime dependencies (stdlib only).**
 
+## Purpose
+
+**Why.** Last.fm has no first-party scrobble source for YouTube, even though
+YouTube is where much of the world listens to music. The community thread
+[“YouTube as a Scrobble Source”](https://support.last.fm/t/youtube-as-a-scrobble-source/121322)
+asked Last.fm for an official answer; this repository is the answer in code.
+
+**What it is.** A working, end-to-end reference implementation of a YouTube →
+Last.fm scrobbler: thin clients on the user’s device (a YouTube Music
+userscript, a CLI, a local intake server) plus a small central pipeline that
+makes the hard decisions — extracting artist/track from a video title with
+confidence scoring, filtering non-music, applying per-user blacklists, and
+cutting long mixes into Last.fm-compliant 5-minute radio slices with `streamid`.
+
+**Who it’s for.**
+- **Last.fm** — a concrete, testable proposal of what a first-party YouTube
+  scrobble source would look like and cost to own (the policy layer).
+- **Anyone who listens on YouTube** — a working scrobbler you can run today,
+  with a read-only Google OAuth token and your Last.fm credentials.
+- **The community** — a baseline to fork, extend, or hold Last.fm’s answer to
+  when one comes.
+
 ## Why this project exists
 
 Scrobbling from YouTube is possible today (e.g. via the Web Scrobbler
@@ -45,6 +67,14 @@ radio slicing, and dedupe all live in the service. That is the shape of the
 feature: small, bounded, and mostly about *policy*, which is exactly the part
 a first-party client could own.
 
+A real beat captured from a live YouTube Music session (dry-run): the
+pipeline resolves the playing video to `Naïka — For Gerard` and reports
+`would-scrobble` with a machine-readable reason.
+
+<p align="center">
+  <img src="assets/screenshots/ytm-live.png" alt="Live capture: Naïka — For Gerard on YouTube Music, resolved by ytlms" width="720"/>
+</p>
+
 ## What it does today
 
 - **Decision pipeline** (`ytlms/pipeline.py`): enrich → blacklists →
@@ -61,8 +91,9 @@ a first-party client could own.
 - **Thin clients**: a Tampermonkey userscript for YouTube Music web
   ([userscript/ytm-scrobbler.user.js](userscript/ytm-scrobbler.user.js)), a
   CLI, and a loopback intake server.
-- **28 unit tests**, hermetic (no network), covering parsing,
-  classification, radio slicing, dedupe, blacklists, and the full pipeline.
+- **30 unit tests**, hermetic (no network), covering parsing,
+  classification, radio slicing, dedupe, blacklists, thread-safety of the
+  intake store, and the full pipeline.
 
 ## Quickstart
 
