@@ -57,6 +57,14 @@ def make_handler(service: Service):
                     "config_source": cfg.source,
                     "lastfm_configured": bool(cfg.api_key),
                     "post_endpoint": "/intake",
+                    # Clients fetch this so the service stays the single
+                    # authority on scrobble policy.
+                    "policy": {
+                        "live_min_played_sec": cfg.live_min_played_sec,
+                        "live_fraction": cfg.live_fraction,
+                        "live_max_wait_sec": cfg.live_max_wait_sec,
+                        "max_track_duration_sec": cfg.max_track_duration_sec,
+                    },
                 })
             else:
                 self._send_json(404, {"error": "not found"})
@@ -81,6 +89,7 @@ def make_handler(service: Service):
                 channel=str(data.get("channel", "")),
                 video_id=str(data.get("video_id", "")),
                 duration_sec=_as_int(data.get("duration_sec")),
+                played_sec=_as_int(data.get("played_sec")),
                 category=str(data.get("category", "")),
                 source=str(data.get("source", "ytm_web")),
                 url=str(data.get("url", "")),

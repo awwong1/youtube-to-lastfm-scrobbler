@@ -2,25 +2,38 @@
  * ytlms — YouTube → Last.fm scrobbler (event-driven content script)
  *
  * Deliberately thin: ALL scrobble policy (parsing, classification,
- * blacklists, radio slicing, dedupe) lives in the ytlms service.
+ * blacklists, radio slicing, dedupe, the live threshold) lives in the ytlms
+ * service.
  *
  * Event model (no blind polling):
  *   - track change detected via the player <video> (play/playing) and the
  *     title element (MutationObserver) / location change
- *   - regular tracks: ONE beat, fired exactly when Last.fm's own rule is
- *     met — track ≥ 30 s AND played ≥ half its duration or 4 minutes
- *     (whichever is earlier)
- *   - long-form mixes (> 30 min): a beat every 30 s WHILE PLAYING, so the
- *     service can emit 5-minute radio slices with a streamid
+ *   - regular tracks: ONE beat, fired when the track has played for the
+ *     service's live threshold, fetched from GET / (single source of truth):
+ *       min(live_max_wait_sec, max(live_min_played_sec, live_fraction * duration))
+ *   - long-form mixes (> max_track_duration_sec): a beat every 30 s WHILE
+ *     PLAYING, so the service can emit 5-minute radio slices with a streamid
+ *
+ * Every beat reports `played_sec`; the service — not the client — is the
+ * final authority on whether the beat counts.
  *
  * Run `ytlms serve` (default port 8787) before using this extension.
  */
 (() => {
   "use strict";
 
-  const INTAKE = "http://127.0.0.1:8787/intake";
-  const LONG_FORM_SEC = 1800; // must match the service's max_track_duration_sec
+  const BASE = "http://127.0.0.1:8787";
+  const INTAKE = BASE + "/intake";
   const TICK_MS = 30000; // long-form heartbeat while playing
+
+  // Fallbacks mirror the service defaults; the real policy is fetched once.
+  const POLICY = {
+    live_min_played_sec: 30,
+    live_fraction: 0.25,
+    live_max_wait_sec: 240,
+    max_track_duration_sec: 1800,
+  };
+  let policyFetched = false;
 
   const state = {
     videoId: "",
@@ -31,6 +44,22 @@
     timer: null,
   };
 
+  async function fetchPolicy() {
+    if (policyFetched) return;
+    try {
+      const res = await fetch(BASE + "/", { cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.policy) {
+          Object.assign(POLICY, data.policy);
+          policyFetched = true;
+        }
+      }
+    } catch {
+      // server not up yet — defaults stand; the beat will be dropped anyway
+    }
+  }
+
   function videoId() {
     try {
       return new URL(location.href).searchParams.get("v") || "";
@@ -40,6 +69,10 @@
   }
 
   function cleanTitle(t) {
+    // Both the h1 on youtube.com watch pages and document.title may carry a
+    // trailing "… - YouTube" / "… • YouTube Music" suffix — strip it in BOTH
+    // branches (a previous version only stripped the fallback, which put
+    // polluted track names into scrobbles).
     return (t || "")
       .replace(/\s+[•|–-]\s+YouTube( Music)?\s*$/i, "")
       .trim();
@@ -59,6 +92,7 @@
 
   async function beat(reason) {
     if (!state.title) return;
+    const video = document.querySelector("video");
     try {
       const res = await fetch(INTAKE, {
         method: "POST",
@@ -67,15 +101,20 @@
           title: state.title,
           video_id: state.videoId,
           duration_sec: state.duration || undefined,
+          played_sec: video ? Math.round(video.currentTime) : undefined,
           source: "yt_ext",
         }),
       });
       const out = await res.json().catch(() => ({}));
-      console.info(
-        "[ytlms]", reason + ":", out.action,
-        (out.artist || "") + " — " + (out.track || ""),
-        out.reason || ""
-      );
+      const line =
+        "[ytlms] " + reason + ": " + (out.action || res.status) +
+        (out.artist ? " " + out.artist + " — " + (out.track || "") : "") +
+        (out.reason ? " " + out.reason : "");
+      if (out.action === "scrobbled" || out.action === "radio-scrobble") {
+        console.info(line);
+      } else {
+        console.debug(line);
+      }
     } catch (err) {
       console.warn("[ytlms] intake unreachable (run `ytlms serve`?):", err.message);
     }
@@ -88,13 +127,13 @@
     }
   }
 
-  /**
-   * Last.fm "when is a scrobble a scrobble": the track must be longer than
-   * 30 seconds, and played for at least half its duration, or 4 minutes,
-   * whichever occurs earlier.
-   */
+  /** The service's live threshold, from the fetched policy. */
   function thresholdSec(duration) {
-    return Math.min(duration / 2, 240);
+    if (!duration || duration <= 0) return POLICY.live_min_played_sec;
+    return Math.min(
+      POLICY.live_max_wait_sec,
+      Math.max(POLICY.live_min_played_sec, POLICY.live_fraction * duration)
+    );
   }
 
   function onProgress() {
@@ -103,11 +142,11 @@
       return;
     }
     if (
-      state.duration >= 30 &&
+      state.duration >= POLICY.live_min_played_sec &&
       video.currentTime >= thresholdSec(state.duration)
     ) {
       state.sent = true;
-      beat("threshold reached");
+      beat("live threshold reached");
     }
   }
 
@@ -122,6 +161,7 @@
         long: false,
       });
       stopTicks();
+      fetchPolicy();
     } else {
       const t = currentTitle();
       if (t) state.title = t;
@@ -130,7 +170,7 @@
     const video = document.querySelector("video");
     if (video && isFinite(video.duration) && video.duration > 0) {
       state.duration = Math.round(video.duration);
-      if (state.duration > LONG_FORM_SEC && !state.long) {
+      if (state.duration > POLICY.max_track_duration_sec && !state.long) {
         state.long = true;
         beat("long-form start");
         state.timer = setInterval(() => {
@@ -175,6 +215,7 @@
       }
     }, 1000);
 
+    fetchPolicy();
     capture();
   }
 

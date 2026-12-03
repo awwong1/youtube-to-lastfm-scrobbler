@@ -21,8 +21,9 @@ from dataclasses import dataclass, field
 from ytlms import google, oembed
 from ytlms.classify import ACTION_RADIO, ACTION_SCROBBLE, resolve_borderline, score_event
 from ytlms.config import Config
+from ytlms.extract import Extractor, get_extractor
 from ytlms.lastfm import LastFM, LastFMError
-from ytlms.parse import CONFIDENCE_LOW, parse_title
+from ytlms.parse import CONFIDENCE_LOW
 from ytlms.store import Store
 
 SCROBBLED = "scrobbled"
@@ -33,6 +34,26 @@ WOULD_RADIO = "would-radio-scrobble"
 SKIPPED = "skipped"
 
 
+def scrobble_threshold(cfg: Config, duration_sec: int | None) -> int:
+    """Seconds a track must have played before a beat may scrobble.
+
+    Live-first, skip-safe: a short floor (Last.fm rejects tracks under 30 s),
+    a fraction of the track so songs that are quickly skipped never count,
+    and a cap so long tracks still appear live within a few minutes.
+
+        threshold = min(max_wait, max(min_played, fraction * duration))
+    """
+    fraction = max(0.0, min(1.0, cfg.live_fraction))
+    if not duration_sec or duration_sec <= 0:
+        return int(cfg.live_min_played_sec)
+    return int(
+        min(
+            cfg.live_max_wait_sec,
+            max(cfg.live_min_played_sec, fraction * duration_sec),
+        )
+    )
+
+
 @dataclass
 class ScrobbleEvent:
     """A playback sighting from any client (userscript, CLI, official app)."""
@@ -41,6 +62,7 @@ class ScrobbleEvent:
     channel: str = ""
     video_id: str = ""
     duration_sec: int | None = None
+    played_sec: int | None = None  # how far into the track the beat was sent
     category: str = ""
     source: str = "manual"  # "ytm" | "youtube" | "manual" | ...
     url: str = ""
@@ -75,11 +97,13 @@ class Service:
         store: Store,
         lastfm: LastFM | None = None,
         enable_google: bool = True,
+        extractor: Extractor | None = None,
     ):
         self.config = config
         self.store = store
         self.lastfm = lastfm
         self.enable_google = enable_google
+        self.extractor = extractor or get_extractor(config)
 
     # -- metadata enrichment -------------------------------------------------
 
@@ -124,6 +148,7 @@ class Service:
             channel=event.channel or meta.get("channel", ""),
             video_id=event.video_id or meta.get("video_id", ""),
             duration_sec=event.duration_sec or meta.get("duration_sec"),
+            played_sec=event.played_sec,
             category=event.category
             or google.CATEGORY_NAMES.get(meta.get("category_id", ""), ""),
             source=event.source,
@@ -150,8 +175,8 @@ class Service:
         if cfg.title_is_blacklisted(event.title):
             return Result(SKIPPED, "blacklisted title pattern", dry_run=dry_run, meta=meta_info)
 
-        # 3. Parse.
-        parsed = parse_title(event.title, event.channel)
+        # 3. Extract (rules or local model, per extract.backend).
+        parsed = self.extractor.extract(event.title, event.channel)
         if not parsed.artist:
             return Result(
                 SKIPPED, f"no artist resolvable (parse: {parsed.method})",
@@ -189,8 +214,21 @@ class Service:
             return self._radio(
                 parsed.artist, parsed.track, event, dry_run=dry_run, now=now, meta=meta_info
             )
+        # Live gate: the client reports how far the track had played; the
+        # service (not the client) is the final authority on when a beat
+        # counts. Manual beats without played_sec (CLI) are never gated.
+        if event.played_sec is not None:
+            need = scrobble_threshold(cfg, event.duration_sec)
+            if event.played_sec < need:
+                return Result(
+                    SKIPPED,
+                    f"below live threshold (played {event.played_sec}s, needs {need}s)",
+                    artist=parsed.artist, track=parsed.track,
+                    dry_run=dry_run, meta=meta_info,
+                )
+        meta = {**meta_info, "scrobble_after_sec": scrobble_threshold(cfg, event.duration_sec)}
         return self._track(
-            parsed.artist, parsed.track, event, dry_run=dry_run, now=now, meta=meta_info
+            parsed.artist, parsed.track, event, dry_run=dry_run, now=now, meta=meta
         )
 
     # -- execution paths -------------------------------------------------------

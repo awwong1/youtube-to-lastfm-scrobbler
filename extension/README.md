@@ -10,8 +10,12 @@ of a 30-second heartbeat.
 
 - Watches the YouTube `watch` page and YouTube Music (`www.youtube.com/watch*`,
   `music.youtube.com/*`).
-- **Regular tracks** (≤ 30 min): posts a single beat the moment the track has
-  played `min(half its duration, 4 minutes)` — Last.fm's scrobble threshold.
+- **Regular tracks** (≤ 30 min): posts a single beat the moment the track
+  has played for the service's **live threshold** — by default 25% of its
+  duration (floored at 30 s, capped at 4 min). The threshold is *fetched
+  from the service* (`GET /`) so the `ytlms` config stays the single source
+  of truth; each beat also reports `played_sec`, and the service holds any
+  beat that arrives before its own threshold.
 - **Long-form mixes** (> 30 min): posts a beat every 30 s *while playing*, so
   the service can emit Last.fm-compliant 5-minute radio slices with a
   `streamid`.
@@ -20,7 +24,8 @@ of a 30-second heartbeat.
   (`MutationObserver`), and same-document navigation (playlist "next"), so
   the content script keeps working across SPA navigation.
 - The client stays deliberately thin: parsing, blacklists, classification,
-  radio slicing, and dedupe all happen in the `ytlms` service.
+  radio slicing, dedupe, and the live threshold all happen in the `ytlms`
+  service.
 
 ## Prerequisite
 

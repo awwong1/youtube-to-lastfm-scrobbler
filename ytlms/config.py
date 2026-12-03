@@ -33,6 +33,13 @@ DEFAULTS: dict = {
         "radio_slice_sec": 300,
         # Do not re-scrobble the same artist+track within this window.
         "dedupe_window_sec": 90,
+        # Live scrobbling: a beat may scrobble once the track has played for
+        # at least clamp(live_fraction * duration, live_min_played_sec,
+        # live_max_wait_sec). 30 s is Last.fm's hard floor (shorter tracks are
+        # rejected); the cap keeps long tracks live within a few minutes.
+        "live_min_played_sec": 30,
+        "live_fraction": 0.25,
+        "live_max_wait_sec": 240,
     },
     "google": {
         # Path to the OAuth client JSON (default: ~/.config/ytlms/client_secret_*.json).
@@ -40,6 +47,16 @@ DEFAULTS: dict = {
         "scope": "https://www.googleapis.com/auth/youtube.readonly",
         # Re-fetch video metadata from the YouTube API after this long.
         "meta_cache_ttl_sec": 86400,
+    },
+    "extract": {
+        # Artist/track extraction backend:
+        #   rules  -- deterministic parser, zero dependencies (default)
+        #   hybrid -- rules first, local model consulted on low confidence
+        #   model  -- local text model first
+        # "hybrid"/"model" need the optional extra:  uv pip install -e .[model]
+        "backend": "rules",
+        "model": "Qwen2.5-0.5B-Instruct",
+        "max_tokens": 96,
     },
     "blacklist": {
         "video_ids": [],
@@ -98,6 +115,15 @@ class Config:
     max_track_duration_sec: int = 1800
     radio_slice_sec: int = 300
     dedupe_window_sec: int = 90
+    # Live scrobbling threshold (see DEFAULTS for the clamp rule).
+    live_min_played_sec: int = 30
+    live_fraction: float = 0.25
+    live_max_wait_sec: int = 240
+
+    # artist/track extraction
+    extract_backend: str = "rules"
+    extract_model: str = "Qwen2.5-0.5B-Instruct"
+    extract_max_tokens: int = 96
 
     # google oauth
     google_credentials_json: str = ""
@@ -133,6 +159,7 @@ class Config:
         policy = merged["policy"]
         blacklist = merged["blacklist"]
         whitelist = merged["whitelist"]
+        extract = merged.get("extract", {})
 
         def _cred(env: str, file_key: str) -> str:
             # LASTFM_* aliases are accepted alongside YTLMS_*.
@@ -186,6 +213,14 @@ class Config:
             max_track_duration_sec=int(policy.get("max_track_duration_sec", 1800)),
             radio_slice_sec=int(policy.get("radio_slice_sec", 300)),
             dedupe_window_sec=int(policy.get("dedupe_window_sec", 90)),
+            live_min_played_sec=int(policy.get("live_min_played_sec", 30)),
+            live_fraction=float(policy.get("live_fraction", 0.25)),
+            live_max_wait_sec=int(policy.get("live_max_wait_sec", 240)),
+            extract_backend=str(extract.get("backend", "rules")).strip().lower(),
+            extract_model=str(
+                extract.get("model", "Qwen2.5-0.5B-Instruct")
+            ).strip(),
+            extract_max_tokens=int(extract.get("max_tokens", 96)),
             blacklist_video_ids=frozenset(
                 str(v) for v in blacklist.get("video_ids", [])
             ),

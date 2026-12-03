@@ -98,9 +98,19 @@ pipeline resolves the playing video to `Naïka — For Gerard` and reports
     browsers/engines
     ([userscript/ytm-scrobbler.user.js](userscript/ytm-scrobbler.user.js))
   - a CLI, and a loopback intake server.
-- **33 unit tests**, hermetic (no network), covering parsing,
+- **Live scrobbling**: the client sends exactly one beat the moment the
+  track crosses the live threshold, and the service is the final authority
+  (each beat reports `played_sec`; beats below the threshold are held).
+  Default: a track scrobbles after **25% of its duration has played**
+  (floored at 30 s — Last.fm's hard minimum — and capped at 4 min so long
+  tracks stay live). All three knobs are configurable.
+  Note: Last.fm's current API package has **no now-playing method**
+  (`track.update` is not in the package — verified by signed probe), so
+  "live" means the scrobble lands early, mid-track.
+- **39 tests**, hermetic (loopback only), covering parsing,
   classification, radio slicing, dedupe, blacklists, thread-safety of the
-  intake store (including a concurrency regression test), Last.fm
+  intake store (including a concurrency regression test), the live
+  threshold gate (unit + end-to-end over the real HTTP handler), Last.fm
   `api_sig` signing against the documented test vector, and the full
   pipeline.
 
@@ -156,6 +166,10 @@ Every decision prints a machine- and human-readable reason, e.g.:
 | `policy.max_track_duration_sec` | `1800` | longer → treated as a mix, scrobbled as radio slices |
 | `policy.radio_slice_sec` | `300` | Last.fm radio rule: 5-minute slices |
 | `policy.dedupe_window_sec` | `90` | don’t re-scrobble the same track within this window |
+| `policy.live_min_played_sec` | `30` | live floor (Last.fm rejects tracks under 30 s) |
+| `policy.live_fraction` | `0.25` | live: fraction of the track that must have played before it scrobbles |
+| `policy.live_max_wait_sec` | `240` | live: never wait longer than this for the scrobble to appear |
+| `extract.backend` | `rules` | artist/track extraction: `rules` (default, zero-dep), `hybrid`, or `model` (small local text model; needs `uv pip install -e .[model]`) |
 | `blacklist.video_ids/channels/title_regex` | empty | hard skips, checked first |
 | `whitelist.channels` | empty | always scrobble; artist = channel |
 
@@ -188,7 +202,10 @@ uv run python -m unittest discover -s tests -v
 
 ## Roadmap
 
-- Now-playing (`track.update`) alongside scrobbling
+- Now-playing indicator alongside scrobbles (blocked today: `track.update`
+  is not in Last.fm's current API package — re-check on each API revision)
+- Artist/track extraction: tests + model evaluation for the optional local
+  model backend (checkpoint in `ytlms/extract.py`)
 - Android/iOS clients via the same `/intake` contract (media-session hooks)
 - A learned music/non-music classifier behind `classify.py` (the interface
   is already isolated for this)

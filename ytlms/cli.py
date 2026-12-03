@@ -8,6 +8,7 @@ Commands:
   serve                run the local intake server for thin clients
   auth google          run the desktop OAuth flow (loopback + PKCE)
   auth lastfm          run Last.fm desktop auth (token -> approve -> session key)
+  extract TITLE        extract artist/track from a title (rules or local model)
   version
 """
 from __future__ import annotations
@@ -46,6 +47,17 @@ min_duration_sec = 30             # ignore clips shorter than this (when known)
 max_track_duration_sec = 1800     # longer -> treated as a mix, scrobbled in slices
 radio_slice_sec = 300             # Last.fm radio rule: 5-minute slices
 dedupe_window_sec = 90            # do not re-scrobble the same track within this
+# live scrobbling: scrobble once the track has played for at least
+# clamp(live_fraction * duration, live_min_played_sec, live_max_wait_sec)
+live_min_played_sec = 30          # hard floor (Last.fm rejects tracks under 30 s)
+live_fraction = 0.25              # fraction of the track that must have played
+live_max_wait_sec = 240           # never wait longer than this for a scrobble
+
+[extract]
+backend = "rules"                 # rules | hybrid | model
+                                  # model backends: uv pip install -e .[model]
+# model = "Qwen2.5-0.5B-Instruct"  # small local model for artist/track extraction
+# max_tokens = 96
 
 [blacklist]
 video_ids = []
@@ -105,6 +117,14 @@ def cmd_config(args) -> int:
             "max_track_duration_sec": cfg.max_track_duration_sec,
             "radio_slice_sec": cfg.radio_slice_sec,
             "dedupe_window_sec": cfg.dedupe_window_sec,
+            "live_min_played_sec": cfg.live_min_played_sec,
+            "live_fraction": cfg.live_fraction,
+            "live_max_wait_sec": cfg.live_max_wait_sec,
+        },
+        "extract": {
+            "backend": cfg.extract_backend,
+            "model": cfg.extract_model,
+            "max_tokens": cfg.extract_max_tokens,
         },
         "blacklist": {
             "video_ids": sorted(cfg.blacklist_video_ids),
@@ -122,6 +142,31 @@ def _mask(secret: str) -> str:
     if len(secret) <= 8:
         return "****"
     return f"{secret[:4]}…{secret[-4:]}"
+
+
+def cmd_extract(args) -> int:
+    from ytlms.extract import get_extractor
+
+    cfg = Config.load(None)
+    if args.download:
+        ext = get_extractor(cfg, backend="model")
+        print(f"downloading/loading {cfg.extract_model} (local cache)…")
+        ext.warmup()
+        print("model ready (cached locally).")
+        return 0
+    if not args.title:
+        print("error: provide a title to extract (or --download)", file=sys.stderr)
+        return 2
+    ext = get_extractor(cfg, backend=args.backend)
+    parsed = ext.extract(args.title, args.channel or "")
+    print(json.dumps({
+        "backend": ext.name,
+        "artist": parsed.artist,
+        "track": parsed.track,
+        "confidence": parsed.confidence,
+        "method": parsed.method,
+    }, indent=2, ensure_ascii=False))
+    return 0
 
 
 def cmd_check(args) -> int:
@@ -274,6 +319,25 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--no-browser", action="store_true")
     g.add_argument("--timeout", type=float, default=300)
     g.set_defaults(fn=cmd_auth_google)
+
+    p = sub.add_parser(
+        "extract",
+        help="extract artist/track from a title (rules or local model)",
+    )
+    p.add_argument("title", nargs="?", default=None)
+    p.add_argument("--channel", default=None, help="channel name, as a hint")
+    p.add_argument(
+        "--backend",
+        choices=["rules", "hybrid", "model"],
+        default=None,
+        help="override extract.backend for this call",
+    )
+    p.add_argument(
+        "--download",
+        action="store_true",
+        help="pre-download/load the model and exit",
+    )
+    p.set_defaults(fn=cmd_extract)
 
     p = sub.add_parser("version", help="print version")
     p.set_defaults(fn=cmd_version)

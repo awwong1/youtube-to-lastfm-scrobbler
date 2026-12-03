@@ -433,6 +433,121 @@ channels = ["Good Channel"]
             Path(path).unlink(missing_ok=True)
 
 
+# -- live scrobbling ----------------------------------------------------------
+
+
+class LiveThresholdTest(unittest.TestCase):
+    def test_threshold_fractions(self) -> None:
+        from ytlms.pipeline import scrobble_threshold
+
+        cfg = Config()  # defaults: clamp(0.25 * duration, 30, 240)
+        self.assertEqual(scrobble_threshold(cfg, 180), 45)
+        self.assertEqual(scrobble_threshold(cfg, 300), 75)
+        self.assertEqual(scrobble_threshold(cfg, 1200), 240)  # capped
+        self.assertEqual(scrobble_threshold(cfg, 25), 30)  # floored
+        self.assertEqual(scrobble_threshold(cfg, None), 30)  # unknown duration
+
+    def test_configurable_threshold(self) -> None:
+        from ytlms.pipeline import scrobble_threshold
+
+        cfg = Config(
+            live_fraction=0.5, live_min_played_sec=60, live_max_wait_sec=120
+        )
+        self.assertEqual(scrobble_threshold(cfg, 100), 60)  # floored
+        self.assertEqual(scrobble_threshold(cfg, 200), 100)  # fraction
+        self.assertEqual(scrobble_threshold(cfg, 400), 120)  # capped
+
+
+class LiveGateTest(unittest.TestCase):
+    NOW = 3_000_000.0
+
+    def test_early_beat_is_held(self) -> None:
+        service, client, _ = make_service()
+        event = ScrobbleEvent(
+            title="A - B", channel="A", source="yt_ext",
+            duration_sec=200, played_sec=20,  # threshold = 50
+        )
+        result = service.handle_event(event, now=self.NOW)
+        self.assertEqual(result.action, "skipped")
+        self.assertIn("live threshold", result.reason)
+        self.assertEqual(client.calls, [])
+
+    def test_beat_at_threshold_scrobbles(self) -> None:
+        service, client, _ = make_service()
+        event = ScrobbleEvent(
+            title="A - B", channel="A", source="yt_ext",
+            duration_sec=200, played_sec=50,  # threshold = 50
+        )
+        result = service.handle_event(event, now=self.NOW)
+        self.assertEqual(result.action, "scrobbled")
+        self.assertEqual(len(client.calls), 1)
+
+    def test_manual_beat_without_played_sec_is_ungated(self) -> None:
+        service, client, _ = make_service()
+        event = ScrobbleEvent(
+            title="A - B", channel="A", source="manual", duration_sec=200,
+        )
+        result = service.handle_event(event, now=self.NOW)
+        self.assertEqual(result.action, "scrobbled")
+        self.assertEqual(len(client.calls), 1)
+
+
+class IntakeLiveTest(unittest.TestCase):
+    """End-to-end over loopback: the real HTTP handler + real policy gate."""
+
+    def test_policy_endpoint_and_played_sec_gate(self) -> None:
+        import json
+        import threading
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        from ytlms.intake import make_handler
+
+        cfg = Config()
+        store = Store(":memory:")
+        service = Service(cfg, store, FakeLastFM(), enable_google=False)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(service))
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            # GET / exposes the live policy for clients to fetch.
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/") as r:
+                index = json.loads(r.read())
+            self.assertIn("policy", index)
+            self.assertEqual(index["policy"]["live_fraction"], 0.25)
+            self.assertEqual(index["policy"]["live_min_played_sec"], 30)
+
+            # A beat below the live threshold is held (not scrobbled).
+            body = json.dumps({
+                "title": "A - B", "channel": "A", "source": "yt_ext",
+                "duration_sec": 200, "played_sec": 20,
+            }).encode()
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/intake", data=body,
+                headers={"content-type": "application/json"}, method="POST",
+            )
+            with urllib.request.urlopen(req) as r:
+                out = json.loads(r.read())
+            self.assertEqual(out["action"], "skipped")
+            self.assertIn("live threshold", out["reason"])
+
+            # The same beat at the threshold scrobbles exactly once.
+            body = json.dumps({
+                "title": "A - B", "channel": "A", "source": "yt_ext",
+                "duration_sec": 200, "played_sec": 50,
+            }).encode()
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/intake", data=body,
+                headers={"content-type": "application/json"}, method="POST",
+            )
+            with urllib.request.urlopen(req) as r:
+                out = json.loads(r.read())
+            self.assertEqual(out["action"], "scrobbled")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
 # -- last.fm signing ----------------------------------------------------------
 
 

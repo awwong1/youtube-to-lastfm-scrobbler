@@ -20,6 +20,15 @@ classifiers = [
 # Zero runtime dependencies on purpose: stdlib only.
 dependencies = []
 
+# Optional: local text-model backend for artist/track extraction
+# (extract.backend = "hybrid" or "model" in scrobble.toml).
+[project.optional-dependencies]
+model = [
+    "transformers>=4.45",
+    "tokenizers>=0.20",
+    "torch>=2.2",
+]
+
 [project.scripts]
 ytlms = "ytlms.cli:main"
 
