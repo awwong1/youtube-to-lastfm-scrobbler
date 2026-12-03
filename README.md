@@ -104,13 +104,16 @@ pipeline resolves the playing video to `Naïka — For Gerard` and reports
   Default: a track scrobbles after **25% of its duration has played**
   (floored at 30 s — Last.fm's hard minimum — and capped at 4 min so long
   tracks stay live). All three knobs are configurable.
-  Note: Last.fm's current API package has **no now-playing method**
-  (`track.update` is not in the package — verified by signed probe), so
-  "live" means the scrobble lands early, mid-track.
-- **40 tests**, hermetic (loopback only), covering parsing,
+  The client also sends `now_playing` / `ended` beats, so Last.fm's
+  **now-playing indicator** (the profile's live badge) is set the moment a
+  track starts and cleared when it ends — via `track.updateNowPlaying` /
+  `track.removeNowPlaying`. (The legacy `track.update` name is no longer in
+  the API package; the method moved — verified by signed probe.)
+- **47 tests**, hermetic (loopback only), covering parsing,
   classification, radio slicing, dedupe, blacklists, thread-safety of the
   intake store (including a concurrency regression test), the live
-  threshold gate (unit + end-to-end over the real HTTP handler), Last.fm
+  threshold gate (unit + end-to-end over the real HTTP handler), the
+  now-playing / ended beat paths, the scrobble→video lookup, Last.fm
   `api_sig` signing against the documented test vector, and the full
   pipeline.
 
@@ -151,6 +154,23 @@ Every decision prints a machine- and human-readable reason, e.g.:
   "track": "Get Lucky",
   "meta": { "meta_source": "google" }
 }
+```
+
+## The scrobble → video map
+
+`track.scrobble` has **no field to attach a source URL** — the Last.fm
+record can't point back at the YouTube video. `ytlms` keeps that mapping
+locally instead: every scrobble stores the YouTube video ID it came from,
+and `ytlms where` looks it up on demand (exact match first, then a
+tolerant pass over case/whitespace and partial names):
+
+```bash
+$ ytlms where Folded "Kehlani (90's R&B Remix)"
+https://www.youtube.com/watch?v=bKmpSL0i-Oo   (Folded — Kehlani (90's R&B Remix))
+
+# or paste the Last.fm track URL directly:
+$ ytlms where "https://www.last.fm/music/Folded/_/Kehlani+(90%27s+R&B+Remix)"
+https://www.youtube.com/watch?v=bKmpSL0i-Oo   (Folded — Kehlani (90's R&B Remix))
 ```
 
 ## Configuration reference
@@ -202,8 +222,6 @@ uv run python -m unittest discover -s tests -v
 
 ## Roadmap
 
-- Now-playing indicator alongside scrobbles (blocked today: `track.update`
-  is not in Last.fm's current API package — re-check on each API revision)
 - Artist/track extraction: tests + model evaluation for the optional local
   model backend (checkpoint in `ytlms/extract.py`)
 - Android/iOS clients via the same `/intake` contract (media-session hooks)

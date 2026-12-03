@@ -9,6 +9,7 @@ Commands:
   auth google          run the desktop OAuth flow (loopback + PKCE)
   auth lastfm          run Last.fm desktop auth (token -> approve -> session key)
   extract TITLE        extract artist/track from a title (rules or local model)
+  where ARTIST TRACK   which YouTube video a Last.fm scrobble came from
   version
 """
 from __future__ import annotations
@@ -17,6 +18,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 from ytlms import __version__, google
 from ytlms.config import Config
@@ -189,6 +191,78 @@ def _run_event(url: str, *, dry_run: bool) -> int:
     return _print_result(result)
 
 
+def _lastfm_track_parts(url: str) -> tuple[str, str] | None:
+    """Parse a Last.fm track URL into (artist, track).
+
+    Handles ``https://last.fm/music/{artist}/_/{track}`` (album unknown,
+    the ``_`` placeholder) and ``https://last.fm/music/{artist}/{track}``;
+    each segment is %-decoded and ``+`` becomes a space (Last.fm encodes
+    spaces as ``+`` in track URLs).
+    """
+    p = urlparse(url)
+    host = p.netloc.lower().removeprefix("www.").removeprefix("m.")
+    if host != "last.fm":
+        return None
+    segs = [s for s in p.path.split("/") if s]
+    if len(segs) < 2 or segs[0] != "music":
+        return None
+    segs = segs[1:]
+
+    def decode(seg: str) -> str:
+        return unquote(seg).replace("+", " ")
+
+    artist = decode(segs[0])
+    if len(segs) >= 3:  # artist / album / track
+        track = decode(segs[2])
+    elif len(segs) == 2:  # artist / track
+        track = decode(segs[1])
+    else:
+        return None
+    return artist, track
+
+
+def cmd_where(args) -> int:
+    """The scrobble → video map, looked up from the local store.
+
+    ``track.scrobble`` has no field for a source URL, so the mapping lives
+    here — every scrobble stores the YouTube video ID it came from.
+    """
+    artist = args.artist_or_url
+    track = args.track or ""
+    if artist.lower().startswith(("http://", "https://")):
+        parts = _lastfm_track_parts(artist)
+        if parts is None:
+            print(
+                "error: not a Last.fm track URL (expected "
+                "https://last.fm/music/{artist}/_/{track})",
+                file=sys.stderr,
+            )
+            return 2
+        artist, track = parts
+    if not (artist and track):
+        print(
+            "usage: ytlms where ARTIST TRACK   or   ytlms where LASTFM_TRACK_URL",
+            file=sys.stderr,
+        )
+        return 2
+    db = Path.home() / ".local" / "share" / "ytlms" / "ytlms.db"
+    if not db.exists():
+        print(f"no local ytlms database at {db} — nothing scrobbled yet",
+              file=sys.stderr)
+        return 1
+    store = Store(str(db))
+    rows = store.find_video(artist, track, limit=args.limit)
+    if not rows:
+        print(f"no scrobbles found for {artist!r} — {track!r}")
+        return 1
+    for r in rows:
+        print(
+            f"https://www.youtube.com/watch?v={r['video_id']}   "
+            f"({r['artist']} — {r['track']})"
+        )
+    return 0
+
+
 def cmd_serve(args) -> int:
     from ytlms.intake import serve
 
@@ -291,6 +365,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("url")
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(fn=cmd_scrobble)
+
+    p = sub.add_parser(
+        "where",
+        help="which YouTube video did a Last.fm scrobble come from?",
+    )
+    p.add_argument("artist_or_url", help="artist name, or a Last.fm track URL")
+    p.add_argument("track", nargs="?", default=None, help="track name")
+    p.add_argument("--limit", type=int, default=5)
+    p.set_defaults(fn=cmd_where)
 
     p = sub.add_parser("serve", help="run the local intake server")
     p.add_argument("--host", default="127.0.0.1")

@@ -32,6 +32,10 @@ PENDING_RADIO = "pending-radio"
 WOULD_SCROBBLE = "would-scrobble"
 WOULD_RADIO = "would-radio-scrobble"
 SKIPPED = "skipped"
+NOW_PLAYING = "now-playing"
+NOW_PLAYING_CLEARED = "now-playing-cleared"
+WOULD_NOW_PLAYING = "would-now-playing"
+WOULD_CLEAR_NOW_PLAYING = "would-clear-now-playing"
 
 
 def scrobble_threshold(cfg: Config, duration_sec: int | None) -> int:
@@ -66,6 +70,7 @@ class ScrobbleEvent:
     category: str = ""
     source: str = "manual"  # "ytm" | "youtube" | "manual" | ...
     url: str = ""
+    event: str = "scrobble"  # "scrobble" | "now_playing" | "ended"
 
 
 @dataclass(frozen=True)
@@ -153,6 +158,7 @@ class Service:
             or google.CATEGORY_NAMES.get(meta.get("category_id", ""), ""),
             source=event.source,
             url=event.url,
+            event=event.event,
         )
 
     # -- main entry point -----------------------------------------------------
@@ -210,6 +216,13 @@ class Service:
             )
 
         # 5. Execute.
+        if event.event == "now_playing":
+            return self._now_playing(
+                parsed.artist, parsed.track, event,
+                dry_run=dry_run, now=now, meta=meta_info,
+            )
+        if event.event == "ended":
+            return self._ended(event, dry_run=dry_run, now=now, meta=meta_info)
         if action == ACTION_RADIO:
             return self._radio(
                 parsed.artist, parsed.track, event, dry_run=dry_run, now=now, meta=meta_info
@@ -310,6 +323,37 @@ class Service:
             RADIO_SCROBBLE,
             f"radio slice {slice_duration}s (streamid={key})",
             artist=artist, track=track, dry_run=False, meta=meta,
+        )
+
+    def _now_playing(
+        self, artist: str, track: str, event: ScrobbleEvent,
+        *, dry_run: bool, now: float, meta: dict,
+    ) -> Result:
+        if dry_run:
+            return Result(
+                WOULD_NOW_PLAYING, "dry run; no Last.fm call made",
+                artist=artist, track=track, dry_run=True, meta=meta,
+            )
+        self._require_client()
+        self.lastfm.update_now_playing(  # type: ignore[union-attr]
+            artist, track, duration=event.duration_sec
+        )
+        return Result(
+            NOW_PLAYING, "ok", artist=artist, track=track, dry_run=False, meta=meta
+        )
+
+    def _ended(
+        self, event: ScrobbleEvent, *, dry_run: bool, now: float, meta: dict
+    ) -> Result:
+        if dry_run:
+            return Result(
+                WOULD_CLEAR_NOW_PLAYING, "dry run; no Last.fm call made",
+                dry_run=True, meta=meta,
+            )
+        self._require_client()
+        self.lastfm.remove_now_playing()  # type: ignore[union-attr]
+        return Result(
+            NOW_PLAYING_CLEARED, "ok", dry_run=False, meta=meta
         )
 
     def _require_client(self) -> None:

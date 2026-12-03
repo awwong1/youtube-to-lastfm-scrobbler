@@ -31,10 +31,20 @@ from ytlms.store import Store
 class FakeLastFM:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, dict]] = []
+        self.now_playing: list[tuple[str, str, dict]] = []
+        self.now_playing_cleared = 0
 
     def scrobble(self, artist: str, track: str, **kwargs) -> dict:
         self.calls.append((artist, track, kwargs))
         return {"scrobbles": 1}
+
+    def update_now_playing(self, artist: str, track: str, **kwargs) -> dict:
+        self.now_playing.append((artist, track, kwargs))
+        return {"nowplaying": 1}
+
+    def remove_now_playing(self) -> dict:
+        self.now_playing_cleared += 1
+        return {"ok": 1}
 
 
 def make_service(**config_kwargs) -> tuple[Service, FakeLastFM, Store]:
@@ -215,6 +225,28 @@ class StoreTest(unittest.TestCase):
         for t in threads:
             t.join()
         self.assertEqual(errors, [])
+
+    def test_find_video_exact_and_tolerant(self) -> None:
+        store = Store(":memory:")
+        store.record_scrobble(
+            "Folded", "Kehlani (90's R&B Remix)",
+            ts=self.NOW, video_id="bKmpSL0i-Oo",
+        )
+        store.record_scrobble(
+            "Kehlani", "Folded (90's R&B Remix)",
+            ts=self.NOW + 5, video_id="OTHER123456",
+        )
+        # exact match wins
+        rows = store.find_video("Folded", "Kehlani (90's R&B Remix)")
+        self.assertEqual(rows[0]["video_id"], "bKmpSL0i-Oo")
+        # tolerant: case / whitespace differences
+        rows = store.find_video("folded ", "kehLANI (90'S R&B remix)")
+        self.assertTrue(rows)
+        # tolerant: one side matched exactly, the other is a substring
+        rows = store.find_video("Kehlani", "Folded")
+        self.assertTrue(any(r["video_id"] == "OTHER123456" for r in rows))
+        # unknown track → empty
+        self.assertEqual(store.find_video("Nobody", "Nowhere"), [])
 
     def test_meta_cache_ttl(self) -> None:
         store = Store(":memory:")
@@ -552,6 +584,101 @@ class IntakeLiveTest(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+# -- now-playing --------------------------------------------------------------
+
+
+class NowPlayingTest(unittest.TestCase):
+    NOW = 4_000_000.0
+
+    def test_now_playing_event_sets_indicator(self) -> None:
+        service, client, _ = make_service()
+        event = ScrobbleEvent(
+            title="Daft Punk - Get Lucky", channel="Daft Punk",
+            source="yt_ext", duration_sec=243, event="now_playing",
+        )
+        result = service.handle_event(event, now=self.NOW)
+        self.assertEqual(result.action, "now-playing")
+        self.assertEqual(result.artist, "Daft Punk")
+        self.assertEqual(result.track, "Get Lucky")
+        self.assertEqual(len(client.now_playing), 1)
+        self.assertEqual(client.calls, [])  # no scrobble yet
+
+    def test_now_playing_non_music_skips(self) -> None:
+        service, client, _ = make_service()
+        event = ScrobbleEvent(
+            title="My Reaction to This Album", source="youtube",
+            duration_sec=600, event="now_playing",
+        )
+        result = service.handle_event(event, now=self.NOW)
+        self.assertEqual(result.action, "skipped")
+        self.assertEqual(client.now_playing, [])
+        self.assertEqual(client.calls, [])
+
+    def test_ended_event_clears_indicator(self) -> None:
+        service, client, _ = make_service()
+        start = ScrobbleEvent(
+            title="A - B", channel="A", source="yt_ext",
+            duration_sec=200, event="now_playing",
+        )
+        self.assertEqual(
+            service.handle_event(start, now=self.NOW).action, "now-playing"
+        )
+        end = ScrobbleEvent(
+            title="A - B", channel="A", source="yt_ext",
+            duration_sec=200, event="ended",
+        )
+        result = service.handle_event(end, now=self.NOW + 300)
+        self.assertEqual(result.action, "now-playing-cleared")
+        self.assertEqual(client.now_playing_cleared, 1)
+        self.assertEqual(client.calls, [])
+
+    def test_dry_run_now_playing_makes_no_calls(self) -> None:
+        service, client, _ = make_service()
+        event = ScrobbleEvent(
+            title="A - B", channel="A", source="yt_ext",
+            duration_sec=200, event="now_playing",
+        )
+        result = service.handle_event(event, dry_run=True, now=self.NOW)
+        self.assertEqual(result.action, "would-now-playing")
+        self.assertEqual(client.now_playing, [])
+        self.assertEqual(client.now_playing_cleared, 0)
+
+    def test_dry_run_ended_makes_no_calls(self) -> None:
+        service, client, _ = make_service()
+        event = ScrobbleEvent(
+            title="A - B", channel="A", source="yt_ext", event="ended",
+        )
+        result = service.handle_event(event, dry_run=True, now=self.NOW)
+        self.assertEqual(result.action, "would-clear-now-playing")
+        self.assertEqual(client.now_playing_cleared, 0)
+
+
+# -- where lookup ---------------------------------------------------------------
+
+
+class WhereLookupTest(unittest.TestCase):
+    def test_lastfm_track_url_parts(self) -> None:
+        from ytlms.cli import _lastfm_track_parts
+
+        # the user's real example: album placeholder + +/%-encoded name
+        self.assertEqual(
+            _lastfm_track_parts(
+                "https://www.last.fm/music/Folded/_/Kehlani+(90%27s+R&B+Remix)"
+            ),
+            ("Folded", "Kehlani (90's R&B Remix)"),
+        )
+        # album omitted; %-encoded spaces
+        self.assertEqual(
+            _lastfm_track_parts("https://last.fm/music/Daft%20Punk/Get%20Lucky"),
+            ("Daft Punk", "Get Lucky"),
+        )
+        # not a track URL / wrong host
+        self.assertIsNone(_lastfm_track_parts("https://last.fm/user/someone"))
+        self.assertIsNone(
+            _lastfm_track_parts("https://example.com/music/A/B")
+        )
 
 
 # -- last.fm signing ----------------------------------------------------------

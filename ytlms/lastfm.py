@@ -3,7 +3,7 @@
 Implements exactly what this project needs:
   * auth.gettoken / auth.getsession  (for `ytlms auth lastfm`)
   * track.scrobble                   (single scrobble, incl. radio slices)
-  * track.update                     (now-playing; currently unavailable upstream)
+  * track.updateNowPlaying / track.removeNowPlaying  (live now-playing)
 
 See https://www.last.fm/api/scrobbling
 """
@@ -113,22 +113,29 @@ class LastFM:
             streamid=streamid,
         )
 
-    def now_playing(
+    def update_now_playing(
         self,
         artist: str,
         track: str,
         duration: int | None = None,
-        streamid: str | None = None,
     ) -> dict:
-        # NOTE: `track.update` (now playing) is not currently available in the
-        # API package; keep the interface for the future, expect LastFMError 3.
+        """Live now-playing indicator on the profile.
+
+        Current API method (the legacy `track.update` is no longer in the
+        package — verified error 3; the method moved to
+        `track.updateNowPlaying`). Params per the API docs: artist, track
+        (required) + album, trackNumber, mbid, duration, albumArtist.
+        """
         return self._call(
-            "track.update",
+            "track.updateNowPlaying",
             artist=artist,
             track=track,
             duration=duration,
-            streamid=streamid,
         )
+
+    def remove_now_playing(self) -> dict:
+        """Clear the now-playing indicator (track ends / playback stops)."""
+        return self._call("track.removeNowPlaying")
 
     # -- auth ---------------------------------------------------------------
 

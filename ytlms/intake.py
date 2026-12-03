@@ -93,6 +93,7 @@ def make_handler(service: Service):
                 category=str(data.get("category", "")),
                 source=str(data.get("source", "ytm_web")),
                 url=str(data.get("url", "")),
+                event=str(data.get("event", "scrobble")),
             )
             if not (event.title or event.video_id or event.url):
                 self._send_json(

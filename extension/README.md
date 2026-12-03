@@ -10,6 +10,10 @@ of a 30-second heartbeat.
 
 - Watches the YouTube `watch` page and YouTube Music (`www.youtube.com/watch*`,
   `music.youtube.com/*`).
+- **Now-playing**: posts a `now_playing` beat the moment a track starts and
+  an `ended` beat when it stops, driving Last.fm's live "now playing"
+  indicator on your profile (`track.updateNowPlaying` /
+  `track.removeNowPlaying`).
 - **Regular tracks** (≤ 30 min): posts a single beat the moment the track
   has played for the service's **live threshold** — by default 25% of its
   duration (floored at 30 s, capped at 4 min). The threshold is *fetched

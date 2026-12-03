@@ -125,6 +125,52 @@ class Store:
             self.conn.commit()
             return cur.rowcount == 1
 
+    def find_video(
+        self, artist: str, track: str, limit: int = 5
+    ) -> list[dict]:
+        """The scrobble -> video map: most recent videos for an artist+track.
+
+        Last.fm has no field to attach a source video to a scrobble, so the
+        mapping lives here. Matching is exact first, then tolerant of
+        case/whitespace and partial names (the same track can arrive with
+        slightly different titles).
+        """
+        import re
+
+        def norm(s: str) -> str:
+            return re.sub(r"\s+", " ", s or "").strip().lower()
+
+        a, t = norm(artist), norm(track)
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT artist, track, video_id, ts FROM scrobbles"
+                " WHERE video_id IS NOT NULL AND video_id != ''"
+                " ORDER BY ts DESC LIMIT 1000",
+            ).fetchall()
+        out: list[dict] = []
+        for artist_v, track_v, video_id, ts in rows:
+            an, tn = norm(artist_v), norm(track_v)
+            if an == a and tn == t:
+                out.append(
+                    {"artist": artist_v, "track": track_v,
+                     "video_id": video_id, "ts": ts}
+                )
+                if len(out) >= limit:
+                    break
+        if out:
+            return out
+        # Tolerant pass: one side matched exactly, the other contains it.
+        for artist_v, track_v, video_id, ts in rows:
+            an, tn = norm(artist_v), norm(track_v)
+            if (an == a and t in tn) or (tn == t and a in an):
+                out.append(
+                    {"artist": artist_v, "track": track_v,
+                     "video_id": video_id, "ts": ts}
+                )
+                if len(out) >= limit:
+                    break
+        return out
+
     def release_claim(
         self, artist: str, track: str, ts: float
     ) -> None:

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ytlms — YouTube to Last.fm scrobbler
 // @namespace    udia.ca
-// @version      0.3.0
+// @version      0.4.0
 // @description  Event-driven beats to a local ytlms intake server; the server decides (and scrobbles) what counts.
 // @match        https://music.youtube.com/*
 // @match        https://www.youtube.com/watch*
@@ -16,11 +16,13 @@
  * Event model (no blind polling):
  *   - track change detected via the player <video> (play/playing) and the
  *     title element (MutationObserver) / location change
+ *   - track starts: a now_playing beat (Last.fm's live "now playing" indicator)
  *   - regular tracks: ONE beat, fired when the track has played for the
  *     service's live threshold, fetched from GET / (single source of truth):
  *       min(live_max_wait_sec, max(live_min_played_sec, live_fraction * duration))
  *   - long-form mixes (> max_track_duration_sec): a beat every 30 s WHILE
  *     PLAYING, so the service can emit 5-minute radio slices with a streamid
+ *   - track ends: an ended beat (clears Last.fm's now-playing indicator)
  *
  * Every beat reports `played_sec`; the service — not the client — is the
  * final authority on whether the beat counts.
@@ -104,7 +106,7 @@
     return location.host === "music.youtube.com" ? "ytm_web" : "youtube_web";
   }
 
-  async function beat(reason) {
+  async function beat(reason, event = "scrobble") {
     if (!state.title) return;
     const video = document.querySelector("video");
     try {
@@ -117,6 +119,7 @@
           duration_sec: state.duration || undefined,
           played_sec: video ? Math.round(video.currentTime) : undefined,
           source: sourceName(),
+          event: event,
         }),
       });
       const out = await res.json().catch(() => ({}));
@@ -124,7 +127,8 @@
         "[ytlms] " + reason + ": " + (out.action || res.status) +
         (out.artist ? " " + out.artist + " — " + (out.track || "") : "") +
         (out.reason ? " " + out.reason : "");
-      if (out.action === "scrobbled" || out.action === "radio-scrobble") {
+      if (out.action === "scrobbled" || out.action === "radio-scrobble"
+          || out.action === "now-playing") {
         console.info(line);
       } else {
         console.debug(line);
@@ -176,6 +180,8 @@
       });
       stopTicks();
       fetchPolicy();
+      const v = document.querySelector("video");
+      if (v && !v.paused) beat("track started", "now_playing");
     } else {
       const t = currentTitle();
       if (t) state.title = t;
@@ -202,6 +208,7 @@
     video.addEventListener("ended", () => {
       state.sent = true;
       stopTicks();
+      beat("track ended", "ended");
     }, { passive: true });
   }
 
