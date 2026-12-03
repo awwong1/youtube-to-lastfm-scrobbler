@@ -697,6 +697,96 @@ channels = ["Good Channel"]
             Path(path).unlink(missing_ok=True)
 
 
+class NowPlayingBadgeTest(unittest.TestCase):
+    NOW = 2_000_000.0
+
+    # Keep these hermetic: a video_id triggers metadata enrichment, which would
+    # otherwise hit the network via oEmbed. Patch it to a hard no-op.
+    def _no_network(self, *args, **kwargs):
+        raise RuntimeError("hermetic")
+
+    def setUp(self) -> None:
+        import ytlms.oembed as oembed_mod
+
+        self._oembed = oembed_mod
+        self._orig_fetch = oembed_mod.fetch_oembed
+        oembed_mod.fetch_oembed = self._no_network
+
+    def tearDown(self) -> None:
+        self._oembed.fetch_oembed = self._orig_fetch
+
+    def test_scrobble_reasserts_now_playing_for_current_track(self) -> None:
+        # The badge is a first-come marker set ONLY by the now_playing beat;
+        # a scrobble normally never touches it, so a dropped start-beat leaves
+        # it stale. Backstop: a successful scrobble re-asserts the badge for
+        # the track being heard.
+        service, client, _ = make_service()
+        event = ScrobbleEvent(
+            title="Naika - H2O", channel="Naika", source="ytm",
+            video_id="Z3ik2cMhPzs", duration_sec=216, played_sec=60,
+        )
+        result = service.handle_event(event, now=self.NOW)
+        self.assertEqual(result.action, "scrobbled")
+        self.assertEqual(len(client.calls), 1)
+        self.assertEqual(
+            [(a, t) for (a, t, _k) in client.now_playing],
+            [("Naika", "H2O")],
+        )
+
+    def test_stale_scrobble_does_not_overwrite_newer_track(self) -> None:
+        # Concurrency guard: a slow, in-flight scrobble for track N must not
+        # overwrite the badge once track N+1 has started. Made deterministic
+        # with an Event that holds thread A (N) inside its scrobble call while
+        # the main thread lands N+1's now_playing beat.
+        service, client, _ = make_service()
+        at_gate = threading.Event()
+        gate = threading.Event()
+        orig = client.scrobble
+
+        def hold_then_scrobble(artist, track, **kwargs):
+            at_gate.set()
+            gate.wait(timeout=5)
+            return orig(artist, track, **kwargs)
+
+        client.scrobble = hold_then_scrobble
+        try:
+            def scrobble_n() -> None:
+                service.handle_event(
+                    ScrobbleEvent(
+                        title="Naika - Back To Me", channel="Naika",
+                        source="ytm", video_id="lUDiHV5Nekw",
+                        duration_sec=186, played_sec=60,
+                    ),
+                    now=self.NOW,
+                )
+
+            t = threading.Thread(target=scrobble_n)
+            t.start()
+            self.assertTrue(at_gate.wait(timeout=5), "N scrobble never started")
+
+            # N+1 starts while N's scrobble is still in flight.
+            service.handle_event(
+                ScrobbleEvent(
+                    title="Burna Boy - Be Honest", channel="Burna Boy",
+                    source="ytm", video_id="newvid123", duration_sec=210,
+                    event="now_playing",
+                ),
+                now=self.NOW + 5,
+            )
+
+            # Release N's scrobble; it must NOT overwrite the newer badge.
+            gate.set()
+            t.join(timeout=5)
+        finally:
+            client.scrobble = orig
+
+        badge = [(a, t) for (a, t, _k) in client.now_playing]
+        self.assertEqual(badge[-1], ("Burna Boy", "Be Honest"))
+        self.assertNotIn(("Naika", "Back To Me"), badge)
+        # N still scrobbled (the scrobble itself is unaffected).
+        self.assertEqual(len(client.calls), 1)
+
+
 # -- live scrobbling ----------------------------------------------------------
 
 

@@ -15,6 +15,7 @@ Every decision returns a human-readable reason; `--dry-run` executes nothing.
 """
 from __future__ import annotations
 
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -109,6 +110,33 @@ class Service:
         self.lastfm = lastfm
         self.enable_google = enable_google
         self.extractor = extractor or get_extractor(config)
+        # Badge backstop: remember the most recently seen video_id so a
+        # scrobble can re-assert now-playing only for the track the user is
+        # actually on, never a stale one that raced ahead. Guarded because the
+        # intake server is threaded.
+        self._latest_video_id = ""
+        self._latest_lock = threading.Lock()
+
+    # -- now-playing badge guard --------------------------------------------
+
+    def _mark_latest(self, video_id: str) -> None:
+        """Record the most recently seen track (called for every beat)."""
+        if video_id:
+            with self._latest_lock:
+                self._latest_video_id = video_id
+
+    def _is_current_track(self, video_id: str) -> bool:
+        """True when `video_id` is still the newest track the service has seen.
+
+        Beats without a video_id (manual/CLI) have nothing newer to compare
+        against, so they always pass. This stops a slow, in-flight scrobble
+        for track N from overwriting the badge once the user has moved on to
+        track N+1.
+        """
+        if not video_id:
+            return True
+        with self._latest_lock:
+            return self._latest_video_id == video_id
 
     # -- metadata enrichment -------------------------------------------------
 
@@ -169,6 +197,7 @@ class Service:
         cfg = self.config
         now = now if now is not None else time.time()
         event, meta_info = self.enrich(event)
+        self._mark_latest(event.video_id)
 
         # 2. Hard blacklists.
         if event.video_id and event.video_id in cfg.blacklist_video_ids:
@@ -283,6 +312,20 @@ class Service:
         except LastFMError:
             self.store.release_claim(artist, track, now)
             raise
+        # Badge backstop. The "Scrobbling now" pill is a first-come, last-wins
+        # marker set ONLY by a track's start-of-play `now_playing` beat and
+        # cleared by an `ended` beat — a scrobble never touches it. If that
+        # start-beat was missed or dropped (e.g. the server was restarting),
+        # the badge would sit on the previous track. Re-assert it here, only
+        # while this is still the current track; it is idempotent so it cannot
+        # double up, and never fatal to an already-successful scrobble.
+        if self._is_current_track(event.video_id):
+            try:
+                self.lastfm.update_now_playing(  # type: ignore[union-attr]
+                    artist, track, duration=event.duration_sec
+                )
+            except LastFMError:
+                pass  # best-effort: the scrobble already landed
         return Result(
             SCROBBLED, "ok", artist=artist, track=track, dry_run=False, meta=meta
         )
