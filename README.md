@@ -110,7 +110,7 @@ pipeline resolves the playing video to `Naïka — For Gerard` and reports
   track starts and cleared when it ends — via `track.updateNowPlaying` /
   `track.removeNowPlaying`. (The legacy `track.update` name is no longer in
   the API package; the method moved — verified by signed probe.)
-- **47 tests**, hermetic (loopback only), covering parsing,
+- **67 tests**, hermetic (loopback only), covering parsing,
   classification, radio slicing, dedupe, blacklists, thread-safety of the
   intake store (including a concurrency regression test), the live
   threshold gate (unit + end-to-end over the real HTTP handler), the
@@ -118,31 +118,141 @@ pipeline resolves the playing video to `Naïka — For Gerard` and reports
   `api_sig` signing against the documented test vector, and the full
   pipeline.
 
-## Quickstart
+## Build and setup
+
+**Prerequisites** (all free, all local):
+
+- **macOS or Linux** with **Python 3.11+** (developed and tested on 3.14)
+- **[uv](https://docs.astral.sh/uv/)** — `brew install uv`, or
+  `curl -LsSf https://astral.sh/uv/install.sh | sh`
+- A **Last.fm API account** — [last.fm/api/account/create](https://www.last.fm/api/account/create)
+  gives you an `api_key` and a **shared secret** (both are required)
+- *(recommended)* a Google Cloud **Desktop app** OAuth client (step 3)
+
+### 1. Install
 
 ```bash
-# 1. set up (Python 3.11+; uv recommended)
-uv venv && uv pip install -e .
+git clone git@github.com:awwong1/youtube-to-lastfm-scrobbler.git
+cd youtube-to-lastfm-scrobbler
+uv venv
+uv pip install -e .            # zero runtime dependencies (stdlib only)
 
-# 2. configure
-ytlms init                      # writes ./scrobble.toml (add Last.fm api_key +
-                                # shared_secret from your Last.fm API account)
-ytlms auth lastfm               # browser consent -> session key cached at
-                                # ~/.config/ytlms/lastfm-session.json (0600)
-# OAuth client (optional, recommended): create a **Desktop app** client in
-# the Google Cloud Console (loopback flow is the documented mechanism for
-# that client type) and put the downloaded JSON in ~/.config/ytlms/ —
-ytlms auth google               # browser OAuth flow, read-only scope, token
-                                # cached at ~/.config/ytlms/ (0600). Without
-                                # this, ytlms still works via keyless oEmbed.
+# sanity check: 67 hermetic tests — no network, no credentials
+uv run python -m unittest discover -s tests -v
+```
 
-# 3. try it (dry-run first — nothing is sent to Last.fm)
-ytlms check  "https://www.youtube.com/watch?v=..."
-ytlms scrobble "https://www.youtube.com/watch?v=..."
+### 2. Configure Last.fm credentials
 
-# 4. run the server + install the Chrome extension (see extension/README.md),
-#    then listen on YouTube Music
-ytlms serve
+```bash
+uv run ytlms init              # writes ./scrobble.toml
+                               # (or elsewhere: ytlms init --path PATH --force)
+```
+
+```toml
+# scrobble.toml
+[lastfm]
+api_key = "…"                  # from your Last.fm API account
+shared_secret = "…"            # signs every call (api_sig)
+```
+
+Then obtain a session key — a browser window opens for consent:
+
+```bash
+uv run ytlms auth lastfm       # cached at ~/.config/ytlms/lastfm-session.json (0600)
+```
+
+(Prefer environment variables? `LASTFM_API_KEY` / `LASTFM_SHARED_SECRET` /
+`LASTFM_SESSION_KEY` work too — the config file is optional.)
+
+Check exactly what the service will use (secrets masked):
+
+```bash
+uv run ytlms config
+```
+
+### 3. (Recommended) Google OAuth — authoritative metadata
+
+1. In the [Google Cloud Console](https://console.cloud.google.com/apis/credentials)
+   create an **OAuth client ID → Desktop app**.
+   (A *Web application* client also works if you register the exact
+   loopback callback URI; Desktop is the simplest.)
+2. Move the downloaded `client_secret_….json` to `~/.config/ytlms/`
+   (mode `0600`). It is auto-discovered — no config line needed.
+3. Run the flow — **only the `youtube.readonly` scope is requested**:
+
+```bash
+uv run ytlms auth google       # PKCE + loopback; token cached in ~/.config/ytlms/
+```
+
+Without this step, `ytlms` still works via keyless
+[oEmbed](https://www.youtube.com/oembed) — it just has less metadata
+(no duration, no category), which weakens the radio-slicing decision.
+
+### 4. (Optional) Local model for hard titles
+
+The default parser is deterministic and dependency-free. For track-first
+names (`Folded - Kehlani (…)`), covers, and leftover production tags,
+the **hybrid** backend adds a small local LLM — Qwen3-0.6B, Q4_K_M,
+run through llama.cpp (~400 MiB, CPU- or GPU-class laptop fine) — with
+grammar-constrained output, so it can *only* emit
+`{"artist":"…","track":"…"}` JSON:
+
+```bash
+uv pip install -e .[model]     # llama-cpp-python. Apple Silicon: prebuilt
+                               # Metal wheel, no compiler. Elsewhere it may
+                               # build from source (cmake + C++ toolchain).
+uv run ytlms extract --download   # pre-fetches weights → ~/.cache/ytlms/models/
+```
+
+Enable it in `scrobble.toml`:
+
+```toml
+[extract]
+backend = "hybrid"             # rules first; the model adjudicates the rest
+```
+
+Try it (no scrobbling involved):
+
+```bash
+uv run ytlms extract "Folded - Kehlani (90's R&B Remix)" --channel "Ho11is" --backend hybrid
+# → artist "Kehlani", track "Folded (90's R&B Remix)"
+```
+
+### 5. Run it
+
+```bash
+uv run ytlms serve --port 8787   # binds 127.0.0.1 only
+ curl -s http://127.0.0.1:8787/healthz
+```
+
+Then install a client — **Chrome extension (recommended)**:
+
+1. `chrome://extensions` → switch on **Developer mode** (top-right).
+2. **Load unpacked** → select the `extension/` folder in this repo.
+3. Play music on YouTube Music. Beats are relayed through the extension's
+   service worker, so on Chrome 142+ (Local Network Access on by default)
+   no manual permission is needed — if your build still blocks them,
+   grant the site **Local network access** (details in
+   [extension/README.md](extension/README.md)).
+
+…or the **Tampermonkey userscript** — install
+[userscript/ytm-scrobbler.user.js](userscript/ytm-scrobbler.user.js) from
+its raw URL; same beats, same server. (The userscript runs in the page's
+context, so on Chrome 142+ you grant the site **Local network access**
+once — `chrome://settings/content/localNetworkAccess`.)
+
+Then just listen: the now-playing badge appears on your
+[Last.fm profile](https://www.last.fm) within seconds of a track starting,
+each track scrobbles once its live threshold is crossed (25% played,
+floored at 30 s, capped at 4 min), and long mixes produce
+5-minute radio slices with a `streamid`.
+
+### 6. CLI-only usage
+
+```bash
+uv run ytlms check "https://www.youtube.com/watch?v=…"     # dry run — nothing sent
+uv run ytlms scrobble "https://www.youtube.com/watch?v=…"  # actually scrobble
+uv run ytlms where "Kehlani (90's R&B Remix)"              # which video was that?
 ```
 
 Every decision prints a machine- and human-readable reason, e.g.:

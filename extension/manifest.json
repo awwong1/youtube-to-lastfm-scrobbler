@@ -3,6 +3,9 @@
   "name": "ytlms — YouTube to Last.fm scrobbler",
   "version": "0.1.0",
   "description": "Event-driven beats to a local ytlms intake server; the server decides what counts and scrobbles to Last.fm.",
+  "background": {
+    "service_worker": "background.js"
+  },
   "content_scripts": [
     {
       "matches": [

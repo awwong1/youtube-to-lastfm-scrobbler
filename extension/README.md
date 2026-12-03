@@ -48,11 +48,28 @@ nothing is queued, nothing is sent anywhere else.
 1. In Chrome open `chrome://extensions`.
 2. Toggle **Developer mode** on (top-right).
 3. Click **Load unpacked** and select this `extension/` folder
-   (it contains `manifest.json` and `content.js` — that's all the extension
-   is).
+   (`manifest.json`, `content.js`, `background.js`).
 4. You should see **"ytlms — YouTube to Last.fm scrobbler"** in the list.
 
 That's it. Reload any open YouTube tab once so the content script attaches.
+
+### Local network access (Chrome 142+)
+
+Chrome's [Local Network Access](https://developer.chrome.com/blog/local-network-access)
+(on by default since Chrome 142) gates requests *from a website* to
+`127.0.0.1` behind a per-site permission. A content-script `fetch` to the
+intake server would count as a *youtube.com* request — the trap.
+
+This extension avoids it: every loopback call is relayed through
+`background.js` (the service worker). Requests made by the extension itself,
+with the loopback `host_permissions` declared in `manifest.json`, are
+exempt — so **no manual permission step is required**.
+
+If your Chrome build still blocks the beats (you'll see
+`[ytlms] intake unreachable` in the tab console), grant local access:
+`chrome://settings/content/localNetworkAccess` → add an exception for
+`youtube.com` / `music.youtube.com`, or allow the prompt when it appears.
+A direct content-script `fetch` remains as the automatic fallback path.
 
 ## Verify it's working
 
@@ -72,10 +89,11 @@ explains every decision.
 
 ## Notes
 
-- Manifest V3, no background service worker, no remote code, no analytics —
-  the only network traffic is to `127.0.0.1:8787`.
-- To sign and distribute it via the Chrome Web Store later, add an icon and
-  a background page; nothing here blocks that.
+- Manifest V3, one minimal background service worker (loopback relay only),
+  no remote code, no analytics — the only network traffic is to
+  `127.0.0.1:8787`.
+- To sign and distribute it via the Chrome Web Store later, add an icon;
+  nothing else here blocks that.
 - A Tampermonkey alternative with identical logic lives at
   [`../userscript/ytm-scrobbler.user.js`](../userscript/ytm-scrobbler.user.js)
   (kept in sync with `content.js`).

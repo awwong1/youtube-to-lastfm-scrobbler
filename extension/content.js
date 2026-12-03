@@ -19,6 +19,14 @@
  * Every beat reports `played_sec`; the service — not the client — is the
  * final authority on whether the beat counts.
  *
+ * Network path: all loopback calls go through the background service
+ * worker (background.js). Chrome's Local Network Access (default since
+ * Chrome 142) gates *page* requests to 127.0.0.1 — a content-script fetch
+ * to the loopback server from youtube.com would be blocked unless the user
+ * manually grants the site local-network access. Requests made by the
+ * extension itself (the worker, which holds the loopback host_permissions)
+ * are exempt. A direct fetch remains as a fallback for older browsers.
+ *
  * Run `ytlms serve` (default port 8787) before using this extension.
  */
 (() => {
@@ -27,6 +35,39 @@
   const BASE = "http://127.0.0.1:8787";
   const INTAKE = BASE + "/intake";
   const TICK_MS = 30000; // long-form heartbeat while playing
+  const BG_TIMEOUT_MS = 4000; // worker relay timeout -> direct-fetch fallback
+
+  /**
+   * Ask the background service worker to make a loopback request.
+   * Resolves to the worker's response object, or null when the worker
+   * is unavailable / times out (callers fall back to a direct fetch).
+   */
+  function bgRequest(type, extra = {}) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (value) => {
+        if (!settled) {
+          settled = true;
+          resolve(value);
+        }
+      };
+      setTimeout(() => finish(null), BG_TIMEOUT_MS);
+      try {
+        const result = chrome.runtime.sendMessage({ type, ...extra });
+        if (result && typeof result.then === "function") {
+          result
+            .then((res) => finish(res))
+            .catch(() => finish(null));
+        } else if (chrome.runtime.lastError) {
+          finish(null);
+        } else {
+          finish(result);
+        }
+      } catch {
+        finish(null);
+      }
+    });
+  }
 
   // Fallbacks mirror the service defaults; the real policy is fetched once.
   const POLICY = {
@@ -49,18 +90,23 @@
 
   async function fetchPolicy() {
     if (policyFetched) return;
-    try {
-      const res = await fetch(BASE + "/", { cache: "no-store" });
-      if (res.ok) {
-        const data = await res.json();
-        if (data && data.policy) {
-          Object.assign(POLICY, data.policy);
-          policyFetched = true;
-        }
+    let data = null;
+    const relay = await bgRequest("ytlms-policy");
+    if (relay && relay.policy) data = relay;
+    if (!data) {
+      // Fallback: direct fetch (older Chrome, or worker unavailable).
+      try {
+        const res = await fetch(BASE + "/", { cache: "no-store" });
+        if (res.ok) data = await res.json();
+      } catch {
+        data = null;
       }
-    } catch {
-      // server not up yet — defaults stand; the beat will be dropped anyway
     }
+    if (data && data.policy) {
+      Object.assign(POLICY, data.policy);
+      policyFetched = true;
+    }
+    // else: server not up yet — defaults stand; the beat will be dropped
   }
 
   function videoId() {
@@ -96,22 +142,36 @@
   async function beat(reason, event = "scrobble") {
     if (!state.title) return;
     const video = document.querySelector("video");
+    const payload = {
+      title: state.title,
+      video_id: state.videoId,
+      duration_sec: state.duration || undefined,
+      played_sec: video ? Math.round(video.currentTime) : undefined,
+      source: "yt_ext",
+      event: event,
+    };
     try {
-      const res = await fetch(INTAKE, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          title: state.title,
-          video_id: state.videoId,
-          duration_sec: state.duration || undefined,
-          played_sec: video ? Math.round(video.currentTime) : undefined,
-          source: "yt_ext",
-          event: event,
-        }),
-      });
-      const out = await res.json().catch(() => ({}));
+      // Preferred path: the service worker (exempt from page-level
+      // local-network gating in Chrome 138+).
+      let out = null;
+      let status = null;
+      const relay = await bgRequest("ytlms-beat", { beat: payload });
+      if (relay && relay.body) {
+        out = relay.body;
+        status = relay.status;
+      }
+      // Fallback: direct fetch (older Chrome, or worker unavailable).
+      if (!out) {
+        const res = await fetch(INTAKE, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        out = await res.json().catch(() => ({}));
+        status = res.status;
+      }
       const line =
-        "[ytlms] " + reason + ": " + (out.action || res.status) +
+        "[ytlms] " + reason + ": " + (out.action || status) +
         (out.artist ? " " + out.artist + " — " + (out.track || "") : "") +
         (out.reason ? " " + out.reason : "");
       if (out.action === "scrobbled" || out.action === "radio-scrobble"
