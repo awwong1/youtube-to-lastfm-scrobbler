@@ -53,6 +53,7 @@
     duration: 0, // seconds, from the <video> element
     sent: false, // threshold beat already sent for this track
     long: false, // long-form mode (radio ticks)
+    nowPlaying: false, // now-playing beat already sent for this track
     timer: null,
   };
 
@@ -177,11 +178,10 @@
         duration: 0,
         sent: false,
         long: false,
+        nowPlaying: false,
       });
       stopTicks();
       fetchPolicy();
-      const v = document.querySelector("video");
-      if (v && !v.paused) beat("track started", "now_playing");
     } else {
       const t = currentTitle();
       if (t) state.title = t;
@@ -199,6 +199,14 @@
         }, TICK_MS);
       }
     }
+    // Live "now playing" indicator: exactly once per track, as soon as the
+    // track is known to be playing. Checked at the end of capture() (not only
+    // in the new-track branch) to cover the player-ready race, where the
+    // <video> element appears after the first title capture.
+    if (video && !video.paused && !state.nowPlaying) {
+      state.nowPlaying = true;
+      beat("track started", "now_playing");
+    }
   }
 
   function attach(video) {
@@ -207,6 +215,7 @@
     video.addEventListener("timeupdate", onProgress, { passive: true });
     video.addEventListener("ended", () => {
       state.sent = true;
+      state.nowPlaying = false;
       stopTicks();
       beat("track ended", "ended");
     }, { passive: true });
