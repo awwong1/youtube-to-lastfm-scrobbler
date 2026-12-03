@@ -86,6 +86,13 @@
     long: false, // long-form mode (radio ticks)
     nowPlaying: false, // now-playing beat already sent for this track
     timer: null,
+    // Now-playing stability guard. During a playlist transition the DOM <h1>
+    // and the URL ?v= update at different moments, so the (video id, title)
+    // pair can briefly disagree. We only fire now_playing once the same pair
+    // has been observed on two consecutive captures — that waits out the
+    // transition window and guarantees the pair is consistent.
+    lastPair: "", // `${videoId}\u0000${title}` seen on the previous capture
+    stablePair: false, // true when the current pair equals lastPair
   };
 
   async function fetchPolicy() {
@@ -217,20 +224,30 @@
 
   function capture() {
     const vid = videoId();
+    const title = currentTitle();
     if (vid && vid !== state.videoId) {
+      // New track, confirmed by the URL video id (the authoritative signal).
       Object.assign(state, {
         videoId: vid,
-        title: currentTitle(),
+        title: title, // DOM may not have caught up yet; that's fine
         duration: 0,
         sent: false,
         long: false,
         nowPlaying: false,
+        lastPair: "",
+        stablePair: false,
       });
       stopTicks();
       fetchPolicy();
-    } else {
-      const t = currentTitle();
-      if (t) state.title = t;
+    } else if (title && title !== state.title) {
+      // Title-only change while the video id is unchanged. This happens in
+      // the benign player-ready race (label appears after the video id was
+      // set) AND in a transition where the DOM has already flipped to the
+      // next track but the URL still names the current one. In both cases we
+      // remember the label but mark the pair unstable: it only becomes
+      // now-eligible once it stops changing.
+      state.title = title;
+      state.stablePair = false;
     }
 
     const video = document.querySelector("video");
@@ -245,11 +262,20 @@
         }, TICK_MS);
       }
     }
-    // Live "now playing" indicator: exactly once per track, as soon as the
-    // track is known to be playing. Checked at the end of capture() (not only
-    // in the new-track branch) to cover the player-ready race, where the
-    // <video> element appears after the first title capture.
-    if (video && !video.paused && !state.nowPlaying) {
+
+    // Live "now playing" indicator: exactly once per track, but ONLY when the
+    // (video id, title) pair is stable (unchanged since the previous capture),
+    // the media is actually playing, and both fields are present. Requiring
+    // stability is the root-cause guard: it prevents firing a beat whose title
+    // and video id belong to different tracks, which is what produced
+    // mis-attributed "now playing" badges.
+    const pair = state.videoId + "\u0000" + state.title;
+    state.stablePair = pair === state.lastPair;
+    state.lastPair = pair;
+    if (
+      video && !video.paused && !state.nowPlaying &&
+      state.videoId && state.title && state.stablePair
+    ) {
       state.nowPlaying = true;
       beat("track started", "now_playing");
     }
