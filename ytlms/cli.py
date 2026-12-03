@@ -7,6 +7,7 @@ Commands:
   scrobble URL         run the pipeline and scrobble (--dry-run to preview)
   serve                run the local intake server for thin clients
   auth google          run the desktop OAuth flow (loopback + PKCE)
+  auth lastfm          run Last.fm desktop auth (token -> approve -> session key)
   version
 """
 from __future__ import annotations
@@ -28,8 +29,10 @@ SAMPLE_CONFIG = """\
 # Credentials can also be provided via YTLMS_API_KEY / YTLMS_SESSION_KEY.
 
 [lastfm]
-api_key = ""
-session_key = ""
+api_key = ""                  # from https://www.last.fm/api/accounts
+shared_secret = ""            # the account secret; used to sign calls (api_sig)
+# session_key is obtained with `ytlms auth lastfm` and cached at
+# ~/.config/ytlms/lastfm-session.json (mode 0600) — or set it here.
 
 [google]
 # Leave blank to auto-discover ~/.config/ytlms/client_secret_*.json
@@ -69,7 +72,9 @@ def _make_service(config: Config, db_path: str | None = None) -> Service:
     store = Store(str(db))
     lastfm = None
     if config.api_key:
-        lastfm = LastFM(config.api_key, config.session_key)
+        lastfm = LastFM(
+            config.api_key, config.session_key, secret=config.shared_secret
+        )
     return Service(config, store, lastfm)
 
 
@@ -89,7 +94,8 @@ def cmd_config(args) -> int:
     print(json.dumps({
         "source": cfg.source or "(defaults)",
         "lastfm": {"api_key": _mask(cfg.api_key),
-                   "session_key": _mask(cfg.session_key)},
+                   "session_key": _mask(cfg.session_key),
+                   "shared_secret": _mask(cfg.shared_secret)},
         "google": {"credentials_json": cfg.google_credentials_json or "(auto-discover)",
                    "scope": cfg.google_scope},
         "policy": {
@@ -144,6 +150,44 @@ def cmd_serve(args) -> int:
     cfg = Config.load(None)
     service = _make_service(cfg)
     serve(service, host=args.host, port=args.port)
+    return 0
+
+
+def cmd_auth_lastfm(args) -> int:
+    cfg = Config.load(None)
+    if not (cfg.api_key and cfg.shared_secret):
+        print(
+            "error: Last.fm auth needs both api_key and shared_secret.\n"
+            "Set [lastfm] api_key + shared_secret in scrobble.toml, or the\n"
+            "LASTFM_API_KEY / LASTFM_SHARED_SECRET environment variables.",
+            file=sys.stderr,
+        )
+        return 2
+    client = LastFM(cfg.api_key, secret=cfg.shared_secret)
+
+    token = client.get_token()
+    url = client.authorize_url(token)
+    print(f"request token: {token[:6]}…  (valid 60 min, single use)")
+    print(f"\nopen this URL and approve the app (as your Last.fm user):\n\n  {url}\n")
+    if not args.no_browser:
+        import webbrowser
+
+        webbrowser.open(url)
+
+    input("press Enter after you have approved in the browser…")
+    session_key = client.get_session(token)
+
+    path = Path.home() / ".config" / "ytlms" / "lastfm-session.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    import json
+    import time
+
+    path.write_text(json.dumps({
+        "session_key": session_key,
+        "obtained_at": int(time.time()),
+    }, indent=2) + "\n")
+    path.chmod(0o600)
+    print(f"session key cached at {path} (mode 0600)")
     return 0
 
 
@@ -210,6 +254,13 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("auth", help="authorization flows")
     auth_sub = p.add_subparsers(dest="auth_command", required=True)
+    l = auth_sub.add_parser(
+        "lastfm",
+        help="desktop auth: request token -> approve in browser -> session key",
+    )
+    l.add_argument("--no-browser", action="store_true")
+    l.set_defaults(fn=cmd_auth_lastfm)
+
     g = auth_sub.add_parser(
         "google",
         help="desktop OAuth flow (loopback + PKCE); needs a Desktop app client",

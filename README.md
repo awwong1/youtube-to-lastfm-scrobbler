@@ -46,8 +46,8 @@ testable, centrally-owned pipeline:
 ```
  thin clients (any platform)                the brain (one place)
  ┌─────────────┐   ┌─────────────┐         ┌──────────────────────────────┐
- │ YT Music    │   │ CLI:        │         │  ytlms service               │
- │ userscript  ├───┤ ytlms       ├────┐    │  1 enrich  (YouTube API/OAuth│
+ │ Chrome ext. │   │ CLI:        │         │  ytlms service               │
+ │ + userscript├───┤ ytlms       ├────┐    │  1 enrich  (YouTube API/OAuth│
  └─────────────┘   │ scrobble    │    │    │     or keyless oEmbed,      │
                    └─────────────┘    ├────┤     cached)                 │
  ┌─────────────┐                      │    │  2 policy  (blacklists)      │
@@ -62,10 +62,10 @@ testable, centrally-owned pipeline:
                                                      Last.fm API
 ```
 
-The clients are ~80 lines of dumb code; the policy, parsing, classification,
-radio slicing, and dedupe all live in the service. That is the shape of the
-feature: small, bounded, and mostly about *policy*, which is exactly the part
-a first-party client could own.
+The clients are a couple of hundred lines of dumb code; the policy,
+parsing, classification, radio slicing, and dedupe all live in the service.
+That is the shape of the feature: small, bounded, and mostly about *policy*,
+which is exactly the part a first-party client could own.
 
 A real beat captured from a live YouTube Music session (dry-run): the
 pipeline resolves the playing video to `Naïka — For Gerard` and reports
@@ -88,12 +88,21 @@ pipeline resolves the playing video to `Naïka — For Gerard` and reports
 - **Config file = the “YouTube settings page”** I proposed in the forum
   thread: what counts, what’s blacklisted, how strict parsing is
   ([sample](ytlms/cli.py) — `ytlms init`).
-- **Thin clients**: a Tampermonkey userscript for YouTube Music web
-  ([userscript/ytm-scrobbler.user.js](userscript/ytm-scrobbler.user.js)), a
-  CLI, and a loopback intake server.
-- **30 unit tests**, hermetic (no network), covering parsing,
+- **Thin clients**:
+  - a **Chrome extension** (Manifest V3, the recommended client —
+    [extension/](extension/)): *event-driven* beats — one beat exactly when
+    Last.fm's scrobble threshold is met (`≥ 30 s` played, `≥ half or 4 min`),
+    and 30-second beats while a long mix plays so the service can emit
+    5-minute radio slices. No blind polling.
+  - a **Tampermonkey userscript** with identical logic for other
+    browsers/engines
+    ([userscript/ytm-scrobbler.user.js](userscript/ytm-scrobbler.user.js))
+  - a CLI, and a loopback intake server.
+- **33 unit tests**, hermetic (no network), covering parsing,
   classification, radio slicing, dedupe, blacklists, thread-safety of the
-  intake store, and the full pipeline.
+  intake store (including a concurrency regression test), Last.fm
+  `api_sig` signing against the documented test vector, and the full
+  pipeline.
 
 ## Quickstart
 
@@ -102,18 +111,23 @@ pipeline resolves the playing video to `Naïka — For Gerard` and reports
 uv venv && uv pip install -e .
 
 # 2. configure
-ytlms init                      # writes ./scrobble.toml (add Last.fm api_key)
-# OAuth client: create a **Desktop app** client in the Google Cloud Console
-# (loopback flow is the documented mechanism for that client type) and put
-# the downloaded JSON in ~/.config/ytlms/ — it is auto-discovered.
-ytlms auth google               # browser OAuth flow, read-only scope,
-                                # token cached at ~/.config/ytlms/ (0600)
+ytlms init                      # writes ./scrobble.toml (add Last.fm api_key +
+                                # shared_secret from your Last.fm API account)
+ytlms auth lastfm               # browser consent -> session key cached at
+                                # ~/.config/ytlms/lastfm-session.json (0600)
+# OAuth client (optional, recommended): create a **Desktop app** client in
+# the Google Cloud Console (loopback flow is the documented mechanism for
+# that client type) and put the downloaded JSON in ~/.config/ytlms/ —
+ytlms auth google               # browser OAuth flow, read-only scope, token
+                                # cached at ~/.config/ytlms/ (0600). Without
+                                # this, ytlms still works via keyless oEmbed.
 
 # 3. try it (dry-run first — nothing is sent to Last.fm)
 ytlms check  "https://www.youtube.com/watch?v=..."
 ytlms scrobble "https://www.youtube.com/watch?v=..."
 
-# 4. run the server + install the userscript, then listen on YouTube Music
+# 4. run the server + install the Chrome extension (see extension/README.md),
+#    then listen on YouTube Music
 ytlms serve
 ```
 
@@ -133,7 +147,8 @@ Every decision prints a machine- and human-readable reason, e.g.:
 
 | key | default | meaning |
 |---|---|---|
-| `lastfm.api_key` / `session_key` | — | Last.fm API credentials (or `YTLMS_API_KEY` / `YTLMS_SESSION_KEY`) |
+| `lastfm.api_key` / `shared_secret` | — | Last.fm API credentials (or `LASTFM_API_KEY` / `LASTFM_SHARED_SECRET`); `shared_secret` signs every call (`api_sig`) |
+| `lastfm.session_key` | from `ytlms auth lastfm` | Last.fm session key (or `LASTFM_SESSION_KEY`); cached at `~/.config/ytlms/lastfm-session.json` |
 | `google.credentials_json` | auto-discover `~/.config/ytlms/client_secret_*.json` | OAuth client JSON |
 | `google.scope` | `youtube.readonly` | only the read-only scope is requested |
 | `policy.default` | `scrobble` | what to do with borderline (low-signal) events |
@@ -146,8 +161,9 @@ Every decision prints a machine- and human-readable reason, e.g.:
 
 ## Security model
 
-- OAuth client JSON and token cache live **outside the repository**
-  (`~/.config/ytlms/`, mode `0600`); both patterns are gitignored.
+- OAuth client JSON, Last.fm session key, and token cache live **outside the
+  repository** (`~/.config/ytlms/`, mode `0600`); all patterns are
+  gitignored.
 - Only the `youtube.readonly` scope is ever requested — a scrobbler should
   never be able to mutate your YouTube account.
 - OAuth uses the **loopback redirect** documented for Desktop app clients
@@ -157,7 +173,11 @@ Every decision prints a machine- and human-readable reason, e.g.:
   registered (`ytlms auth google --port 8787` + register
   `http://127.0.0.1:8787`); `ytlms auth google` warns if it detects a
   web-type client.
-- The intake server binds to `127.0.0.1` only.
+- Last.fm writes are signed with `api_sig` (MD5 over sorted params + the
+  account `shared_secret`); the session key is only ever sent to
+  `ws.audioscrobbler.com`.
+- The intake server binds to `127.0.0.1` only; clients (extension,
+  userscript) only ever talk to that loopback URL.
 - Secrets are never logged; token-endpoint errors redact the client secret.
 
 ## Tests
@@ -173,7 +193,8 @@ uv run python -m unittest discover -s tests -v
 - A learned music/non-music classifier behind `classify.py` (the interface
   is already isolated for this)
 - Per-channel rules and “only scrobble from these playlists”
-- A signed browser-extension build of the userscript
+- A Chrome Web Store–signed build of the (already working, unpacked)
+  extension
 
 ## What I’d ask of Last.fm
 

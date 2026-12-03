@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "ytlms — YouTube to Last.fm scrobbler",
+  "version": "0.1.0",
+  "description": "Event-driven beats to a local ytlms intake server; the server decides what counts and scrobbles to Last.fm.",
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.youtube.com/watch*",
+        "https://music.youtube.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ]
+}

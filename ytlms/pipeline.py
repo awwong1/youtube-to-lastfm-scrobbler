@@ -200,26 +200,38 @@ class Service:
         *, dry_run: bool, now: float, meta: dict,
     ) -> Result:
         cfg = self.config
-        if self.store.recent_scrobble(artist, track, cfg.dedupe_window_sec, now):
-            return Result(
-                SKIPPED, f"duplicate within {cfg.dedupe_window_sec}s",
-                artist=artist, track=track, dry_run=dry_run, meta=meta,
-            )
         if dry_run:
+            if self.store.recent_scrobble(artist, track, cfg.dedupe_window_sec, now):
+                return Result(
+                    SKIPPED, f"duplicate within {cfg.dedupe_window_sec}s",
+                    artist=artist, track=track, dry_run=dry_run, meta=meta,
+                )
             return Result(
                 WOULD_SCROBBLE, "dry run; no Last.fm call made",
                 artist=artist, track=track, dry_run=True, meta=meta,
             )
         self._require_client()
-        self.lastfm.scrobble(  # type: ignore[union-attr]
-            artist, track,
-            timestamp=int(now),
-            duration=event.duration_sec,
-        )
-        self.store.record_scrobble(
-            artist, track, ts=now, video_id=event.video_id,
-            duration=event.duration_sec, source=event.source,
-        )
+        # Atomic claim: exactly one of N concurrent beats can win, even though
+        # the Last.fm call below is slow (the check and insert must not be
+        # separated by a network round-trip).
+        if not self.store.claim_scrobble(
+            artist, track, cfg.dedupe_window_sec, now,
+            video_id=event.video_id, duration=event.duration_sec,
+            source=event.source,
+        ):
+            return Result(
+                SKIPPED, f"duplicate within {cfg.dedupe_window_sec}s",
+                artist=artist, track=track, dry_run=dry_run, meta=meta,
+            )
+        try:
+            self.lastfm.scrobble(  # type: ignore[union-attr]
+                artist, track,
+                timestamp=int(now),
+                duration=event.duration_sec,
+            )
+        except LastFMError:
+            self.store.release_claim(artist, track, now)
+            raise
         return Result(
             SCROBBLED, "ok", artist=artist, track=track, dry_run=False, meta=meta
         )

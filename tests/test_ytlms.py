@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import re
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -317,6 +319,47 @@ class PipelineTest(unittest.TestCase):
         )
         self.assertEqual(client.calls[1][2]["timestamp"], int(self.NOW))
 
+    def test_concurrent_beats_single_scrobble(self) -> None:
+        # Regression: ThreadingHTTPServer handles each beat in its own thread.
+        # With a slow Last.fm call between check and insert, concurrent beats
+        # used to all pass the dedupe check and scrobble N times.
+        import ytlms.pipeline as pipeline_mod  # noqa: F401 - clarity
+
+        service, client, _ = make_service()
+        orig = client.scrobble
+
+        def slow(*args, **kwargs):
+            time.sleep(0.05)
+            return orig(*args, **kwargs)
+
+        client.scrobble = slow
+        try:
+            results: list[str] = []
+            lock = threading.Lock()
+
+            def worker() -> None:
+                r = service.handle_event(
+                    ScrobbleEvent(
+                        title="A - B", channel="A", source="ytm",
+                        duration_sec=200,
+                    ),
+                    now=self.NOW,
+                )
+                with lock:
+                    results.append(r.action)
+
+            threads = [threading.Thread(target=worker) for _ in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+
+            self.assertEqual(results.count("scrobbled"), 1)
+            self.assertEqual(results.count("skipped"), 7)
+            self.assertEqual(len(client.calls), 1)
+        finally:
+            client.scrobble = orig
+
     def test_dry_run_makes_no_calls(self) -> None:
         service, client, _ = make_service()
         event = ScrobbleEvent(
@@ -388,6 +431,32 @@ channels = ["Good Channel"]
             self.assertFalse(cfg.is_whitelisted_channel("Other"))
         finally:
             Path(path).unlink(missing_ok=True)
+
+
+# -- last.fm signing ----------------------------------------------------------
+
+
+class LastFMSignTest(unittest.TestCase):
+    def test_signature_matches_documented_example(self) -> None:
+        from ytlms.lastfm import LastFM
+
+        sig = LastFM.sign(
+            {
+                "api_key": "xxxxxxxx",
+                "method": "auth.getSession",
+                "token": "xxxxxxx",
+            },
+            "mysecret",
+        )
+        # md5("api_keyxxxxxxxxmethodauth.getSessiontokenxxxxxxxmysecret")
+        self.assertEqual(sig, "68afb32bee072407a63b6c41f3e1e2b4")
+
+    def test_format_and_callback_excluded(self) -> None:
+        from ytlms.lastfm import LastFM
+
+        a = LastFM.sign({"a": "1", "format": "json", "callback": "x"}, "s")
+        b = LastFM.sign({"a": "1"}, "s")
+        self.assertEqual(a, b)
 
 
 if __name__ == "__main__":

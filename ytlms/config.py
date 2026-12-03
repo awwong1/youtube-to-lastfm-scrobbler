@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULTS: dict = {
-    "lastfm": {"api_key": "", "session_key": ""},
+    "lastfm": {"api_key": "", "session_key": "", "shared_secret": ""},
     "policy": {
         # What to do with borderline (low-signal) events: "scrobble" or "skip".
         "default": "scrobble",
@@ -89,6 +89,7 @@ class Config:
     # lastfm credentials
     api_key: str = ""
     session_key: str = ""
+    shared_secret: str = ""
 
     # policy
     default: str = "scrobble"
@@ -133,12 +134,29 @@ class Config:
         blacklist = merged["blacklist"]
         whitelist = merged["whitelist"]
 
-        api_key = os.environ.get("YTLMS_API_KEY", "").strip() or str(
-            lastfm.get("api_key", "")
-        ).strip()
-        session_key = os.environ.get("YTLMS_SESSION_KEY", "").strip() or str(
-            lastfm.get("session_key", "")
-        ).strip()
+        def _cred(env: str, file_key: str) -> str:
+            # LASTFM_* aliases are accepted alongside YTLMS_*.
+            for var in (env, "LASTFM_" + env.removeprefix("YTLMS_")):
+                value = os.environ.get(var, "").strip()
+                if value:
+                    return value
+            return str(lastfm.get(file_key, "")).strip()
+
+        api_key = _cred("YTLMS_API_KEY", "api_key")
+        session_key = _cred("YTLMS_SESSION_KEY", "session_key")
+        shared_secret = _cred("YTLMS_SHARED_SECRET", "shared_secret")
+        if not session_key:
+            # `ytlms auth lastfm` stores the session key here (mode 0600).
+            session_file = Path.home() / ".config" / "ytlms" / "lastfm-session.json"
+            if session_file.is_file():
+                try:
+                    import json
+
+                    session_key = str(
+                        json.loads(session_file.read_text()).get("session_key", "")
+                    ).strip()
+                except (OSError, ValueError):
+                    pass
 
         def _keyset(names: list) -> frozenset[str]:
             return frozenset(_channel_key(str(n)) for n in names if str(n).strip())
@@ -155,6 +173,7 @@ class Config:
         return cls(
             api_key=api_key,
             session_key=session_key,
+            shared_secret=shared_secret,
             google_credentials_json=str(google.get("credentials_json", "")).strip(),
             google_scope=str(google.get("scope", "")).strip()
             or "https://www.googleapis.com/auth/youtube.readonly",

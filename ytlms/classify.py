@@ -89,7 +89,7 @@ def score_event(
     if source == "ytm":
         score += 2
         notes.append("source=YouTube Music (+2)")
-    elif source in ("youtube", "yt_web"):
+    elif source in ("youtube", "yt_web", "youtube_web"):
         notes.append("source=YouTube web (0)")
     if (category or "").lower() in ("music", "youtube music"):
         score += 2

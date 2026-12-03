@@ -93,6 +93,49 @@ class Store:
             ).fetchone()
         return row is not None and row[0] is not None
 
+    def claim_scrobble(
+        self,
+        artist: str,
+        track: str,
+        window_sec: int,
+        now: float,
+        *,
+        video_id: str = "",
+        duration: int | None = None,
+        source: str = "",
+    ) -> bool:
+        """Atomically record a scrobble unless one already exists in the window.
+
+        The check-and-insert happens in one statement under the lock, so
+        concurrent beats (ThreadingHTTPServer, one thread per request) can
+        never both win — the first caller inserts, the rest get False.
+        Returns True if this caller won the claim.
+        """
+        with self._lock:
+            cur = self.conn.execute(
+                "INSERT INTO scrobbles (ts, artist, track, video_id, duration, source)"
+                " SELECT ?, ?, ?, ?, ?, ?"
+                " WHERE NOT EXISTS ("
+                "   SELECT 1 FROM scrobbles"
+                "   WHERE artist = ? AND track = ? AND ts > ?"
+                ")",
+                (now, artist, track, video_id, duration, source,
+                 artist, track, now - window_sec),
+            )
+            self.conn.commit()
+            return cur.rowcount == 1
+
+    def release_claim(
+        self, artist: str, track: str, ts: float
+    ) -> None:
+        """Undo a claim whose Last.fm call failed (keeps dedupe honest)."""
+        with self._lock:
+            self.conn.execute(
+                "DELETE FROM scrobbles WHERE ts = ? AND artist = ? AND track = ?",
+                (ts, artist, track),
+            )
+            self.conn.commit()
+
     # -- radio slicing ------------------------------------------------------
 
     def radio_due(
