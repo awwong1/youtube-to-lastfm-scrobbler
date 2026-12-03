@@ -90,6 +90,12 @@ class ParseTest(unittest.TestCase):
         )
         self.assertEqual(clean_title("Song (HD)"), "Song")
 
+    def test_clean_strips_lyric_video_tag(self) -> None:
+        self.assertEqual(
+            clean_title("Belle, Belle! (Official Lyric Video)"), "Belle, Belle!"
+        )
+        self.assertEqual(clean_title("Song (Lyrics)"), "Song")
+
 
 # -- classification -----------------------------------------------------------
 

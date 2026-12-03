@@ -18,9 +18,9 @@ CONFIDENCE_LOW = "low"
 # Applied repeatedly, right to left, until nothing matches.
 _TRAILING_TAGS: tuple[re.Pattern, ...] = (
     re.compile(r"[\(\[{]\s*(?:official\s+)?(?:music|audio|visualizer)?\s*video\s*[\)\]}]$", re.I),
-    re.compile(r"[\(\[{]\s*official\s+(?:music\s+)?(?:audio|video|lyrics?)\s*[\)\]}]$", re.I),
+    re.compile(r"[\(\[{]\s*official\s+(?:music\s+)?(?:lyric\s+video|audio|video|lyrics?)\s*[\)\]}]$", re.I),
     re.compile(
-        r"[\(\[{]\s*(?:lyrics?|audio|visualizer|surround|5\.1"
+        r"[\(\[{]\s*(?:lyric\s+video|lyrics?|audio|visualizer|surround|5\.1"
         r"|(?:4k|hd)\s+remaster(?:ed)?|remaster(?:ed)?|remix(?:ed)?|(?:4k|hd))"
         r"\s*[\)\]}]$",
         re.I,

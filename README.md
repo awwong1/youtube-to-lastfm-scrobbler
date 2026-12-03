@@ -107,7 +107,7 @@ pipeline resolves the playing video to `Naïka — For Gerard` and reports
   Note: Last.fm's current API package has **no now-playing method**
   (`track.update` is not in the package — verified by signed probe), so
   "live" means the scrobble lands early, mid-track.
-- **39 tests**, hermetic (loopback only), covering parsing,
+- **40 tests**, hermetic (loopback only), covering parsing,
   classification, radio slicing, dedupe, blacklists, thread-safety of the
   intake store (including a concurrency regression test), the live
   threshold gate (unit + end-to-end over the real HTTP handler), Last.fm
