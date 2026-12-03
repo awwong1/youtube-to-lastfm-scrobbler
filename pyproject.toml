@@ -22,11 +22,11 @@ dependencies = []
 
 # Optional: local text-model backend for artist/track extraction
 # (extract.backend = "hybrid" or "model" in scrobble.toml).
+# llama.cpp with GBNF grammar support: the model (Qwen3-0.6B Q4_K_M by
+# default) can only emit {"artist":"...","track":"..."} JSON.
 [project.optional-dependencies]
 model = [
-    "transformers>=4.45",
-    "tokenizers>=0.20",
-    "torch>=2.2",
+    "llama-cpp-python>=0.3.0",
 ]
 
 [project.scripts]

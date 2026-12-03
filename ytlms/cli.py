@@ -56,10 +56,12 @@ live_fraction = 0.25              # fraction of the track that must have played
 live_max_wait_sec = 240           # never wait longer than this for a scrobble
 
 [extract]
-backend = "rules"                 # rules | hybrid | model
-                                  # model backends: uv pip install -e .[model]
-# model = "Qwen2.5-0.5B-Instruct"  # small local model for artist/track extraction
-# max_tokens = 96
+backend = "rules"                 # rules | hybrid | model (hybrid recommended)
+                                  # hybrid/model: uv pip install -e .[model]
+# model = "unsloth/Qwen3-0.6B-GGUF:Q4_K_M"  # or "owner/repo[:QUANT]", or a .gguf path
+# max_tokens = 64
+# `ytlms extract --download` pre-downloads the model (~400 MiB) to
+# ~/.cache/ytlms/models/
 
 [blacklist]
 video_ids = []

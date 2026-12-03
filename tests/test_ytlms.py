@@ -16,6 +16,15 @@ from ytlms.classify import (
     score_event,
 )
 from ytlms.config import Config
+from ytlms.extract import (
+    DEFAULT_MODEL_SPEC,
+    HybridExtractor,
+    ModelExtractor,
+    RuleExtractor,
+    _prompt,
+    get_extractor,
+    resolve_model,
+)
 from ytlms.oembed import extract_video_id
 from ytlms.parse import (
     CONFIDENCE_HIGH,
@@ -105,6 +114,185 @@ class ParseTest(unittest.TestCase):
             clean_title("Belle, Belle! (Official Lyric Video)"), "Belle, Belle!"
         )
         self.assertEqual(clean_title("Song (Lyrics)"), "Song")
+
+    def test_clean_strips_official_family_tags(self) -> None:
+        # The Official-* family is a production tag, not part of the name.
+        self.assertEqual(
+            clean_title("BARELY, BARELY (Official Visualizer)"), "BARELY, BARELY"
+        )
+        self.assertEqual(clean_title("Song (Official Live)"), "Song")
+        self.assertEqual(clean_title("Song (official hd)"), "Song")
+        self.assertEqual(clean_title("Song [Official Video]"), "Song")
+        self.assertEqual(clean_title("Song (Official 4K Remastered)"), "Song")
+        self.assertEqual(clean_title("Song (Official)"), "Song")
+
+    def test_clean_keeps_version_qualifiers(self) -> None:
+        # These are part of the track's identity on Last.fm -- keep them.
+        self.assertEqual(clean_title("ECLESIA [Explicit]"), "ECLESIA [Explicit]")
+        self.assertEqual(
+            clean_title("1+1 (Acoustic Performance)"), "1+1 (Acoustic Performance)"
+        )
+        self.assertEqual(
+            clean_title("Folded (90's R&B Remix)"), "Folded (90's R&B Remix)"
+        )
+
+
+# -- extraction (rules / model / hybrid) ---------------------------------------
+
+
+class ResolveModelTest(unittest.TestCase):
+    def test_owner_repo_defaults_to_q4_k_m(self) -> None:
+        repo, filename = resolve_model("unsloth/Qwen3-0.6B-GGUF")
+        self.assertEqual(repo, "unsloth/Qwen3-0.6B-GGUF")
+        self.assertEqual(filename, "Qwen3-0.6B-Q4_K_M.gguf")
+
+    def test_quant_override(self) -> None:
+        repo, filename = resolve_model("unsloth/Qwen3-0.6B-GGUF:Q8_0")
+        self.assertEqual(repo, "unsloth/Qwen3-0.6B-GGUF")
+        self.assertEqual(filename, "Qwen3-0.6B-Q8_0.gguf")
+
+    def test_local_path(self) -> None:
+        repo, filename = resolve_model("/local/models/x.gguf")
+        self.assertEqual(repo, "")
+        self.assertEqual(filename, "/local/models/x.gguf")
+
+    def test_nonsense_spec_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            resolve_model("nonsense")
+
+    def test_default_spec_is_qwen3(self) -> None:
+        self.assertEqual(
+            resolve_model(""), resolve_model(DEFAULT_MODEL_SPEC)
+        )
+        self.assertIn("Qwen3-0.6B", DEFAULT_MODEL_SPEC)
+        self.assertIn("Q4_K_M", DEFAULT_MODEL_SPEC)
+
+
+class ModelExtractorTest(unittest.TestCase):
+    def test_prompt_renders_title_and_channel(self) -> None:
+        # Regression: the template is full of literal JSON braces, which
+        # str.format() mis-parses; token replacement must not choke on it.
+        prompt = _prompt("Folded - Kehlani (90's R&B Remix)", "Ho11is")
+        self.assertIn("Folded - Kehlani (90's R&B Remix)", prompt)
+        self.assertIn("Ho11is", prompt)
+        self.assertNotIn("__TITLE__", prompt)
+        self.assertNotIn("__CHANNEL__", prompt)
+
+    def test_valid_json_gives_medium(self) -> None:
+        def engine(prompt: str) -> str:
+            return '{"artist":"Kehlani","track":"Folded (90\'s R&B Remix)"}'
+
+        ext = ModelExtractor(model_spec="x/y:Q4_K_M", engine=engine)
+        parsed = ext.extract("Folded - Kehlani (90's R&B Remix)", "Ho11is")
+        self.assertEqual(parsed.artist, "Kehlani")
+        self.assertEqual(parsed.track, "Folded (90's R&B Remix)")
+        self.assertEqual(parsed.confidence, CONFIDENCE_MEDIUM)
+        self.assertIn("model", parsed.method)
+
+    def test_empty_artist_gives_low(self) -> None:
+        def engine(prompt: str) -> str:
+            return '{"artist":"","track":"my vlog about my cat"}'
+
+        ext = ModelExtractor(model_spec="x/y:Q4_K_M", engine=engine)
+        parsed = ext.extract("my vlog about my cat", "some channel")
+        self.assertEqual(parsed.confidence, CONFIDENCE_LOW)
+        self.assertEqual(parsed.artist, "")
+
+    def test_model_leftover_official_tag_is_stripped(self) -> None:
+        # Regression: the model sometimes keeps a production tag in the
+        # track; the deterministic stripper must remove it afterwards.
+        def engine(prompt: str) -> str:
+            return '{"artist":"Naïka","track":"BARELY, BARELY (Official Visualizer)"}'
+
+        ext = ModelExtractor(model_spec="x/y:Q4_K_M", engine=engine)
+        parsed = ext.extract(
+            "Naïka - BARELY, BARELY (Official Visualizer)", "Naïka"
+        )
+        self.assertEqual(parsed.track, "BARELY, BARELY")
+
+    def test_model_keeps_version_qualifier(self) -> None:
+        def engine(prompt: str) -> str:
+            return '{"artist":"Kehlani","track":"Folded (90\'s R&B Remix)"}'
+
+        ext = ModelExtractor(model_spec="x/y:Q4_K_M", engine=engine)
+        parsed = ext.extract("Folded - Kehlani (90's R&B Remix)", "Ho11is")
+        self.assertEqual(parsed.track, "Folded (90's R&B Remix)")
+
+    def test_bad_json_degrades_to_low_with_error(self) -> None:
+        def engine(prompt: str) -> str:
+            return "not json at all"
+
+        ext = ModelExtractor(model_spec="x/y:Q4_K_M", engine=engine)
+        parsed = ext.extract("Artist - Song", "")
+        self.assertEqual(parsed.confidence, CONFIDENCE_LOW)
+        self.assertIn("model-error", parsed.method)
+
+    def test_missing_track_falls_back_to_title(self) -> None:
+        def engine(prompt: str) -> str:
+            return '{"artist":"Someone","track":""}'
+
+        ext = ModelExtractor(model_spec="x/y:Q4_K_M", engine=engine)
+        parsed = ext.extract("Someone's Song", "")
+        self.assertEqual(parsed.artist, "Someone")
+        self.assertEqual(parsed.track, "Someone's Song")
+
+
+class HybridExtractorTest(unittest.TestCase):
+    def _boom(self, prompt: str) -> str:
+        raise AssertionError("model must not be called for this case")
+
+    def test_high_confidence_rules_never_calls_model(self) -> None:
+        ext = HybridExtractor(engine=self._boom)  # explodes if invoked
+        parsed = ext.extract("Daft Punk - Get Lucky", "Daft Punk")
+        self.assertEqual(parsed.artist, "Daft Punk")
+        self.assertEqual(parsed.track, "Get Lucky")
+        self.assertEqual(parsed.confidence, CONFIDENCE_HIGH)
+
+    def test_medium_rules_model_adjudicates(self) -> None:
+        # Rules split this as artist="Folded" (track-first title); the model
+        # knows the real artist is Kehlani.
+        def engine(prompt: str) -> str:
+            return '{"artist":"Kehlani","track":"Folded (90\'s R&B Remix)"}'
+
+        ext = HybridExtractor(engine=engine)
+        parsed = ext.extract("Folded - Kehlani (90's R&B Remix)", "Ho11is")
+        self.assertEqual(parsed.artist, "Kehlani")
+        self.assertEqual(parsed.track, "Folded (90's R&B Remix)")
+
+    def test_model_unavailable_rules_stand(self) -> None:
+        def engine(prompt: str) -> str:
+            raise RuntimeError("model exploded")
+
+        ext = HybridExtractor(engine=engine)
+        parsed = ext.extract("Artist Name - Song Title", "")
+        self.assertEqual(parsed.artist, "Artist Name")
+        self.assertEqual(parsed.track, "Song Title")
+        self.assertEqual(parsed.confidence, CONFIDENCE_MEDIUM)
+
+    def test_model_low_confidence_rules_stand(self) -> None:
+        def engine(prompt: str) -> str:
+            return '{"artist":"","track":"Song Title"}'
+
+        ext = HybridExtractor(engine=engine)
+        parsed = ext.extract("Artist Name - Song Title", "")
+        self.assertEqual(parsed.artist, "Artist Name")
+        self.assertEqual(parsed.track, "Song Title")
+
+
+class GetExtractorTest(unittest.TestCase):
+    def test_factory_selects_backends(self) -> None:
+        cfg = Config()
+        self.assertIsInstance(get_extractor(cfg, "rules"), RuleExtractor)
+        self.assertIsInstance(get_extractor(cfg, "model"), ModelExtractor)
+        self.assertIsInstance(get_extractor(cfg, "hybrid"), HybridExtractor)
+        with self.assertRaises(ValueError):
+            get_extractor(cfg, "vibes")
+
+    def test_defaults_from_config(self) -> None:
+        cfg = Config()
+        ext = get_extractor(cfg, "model")
+        self.assertEqual(ext.model_spec, "unsloth/Qwen3-0.6B-GGUF:Q4_K_M")
+        self.assertEqual(ext.max_tokens, 64)
 
 
 # -- classification -----------------------------------------------------------

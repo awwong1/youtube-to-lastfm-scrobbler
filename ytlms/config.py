@@ -51,12 +51,14 @@ DEFAULTS: dict = {
     "extract": {
         # Artist/track extraction backend:
         #   rules  -- deterministic parser, zero dependencies (default)
-        #   hybrid -- rules first, local model consulted on low confidence
+        #   hybrid -- rules first; local model adjudicates the rest (recommended)
         #   model  -- local text model first
         # "hybrid"/"model" need the optional extra:  uv pip install -e .[model]
+        # The model is a Q4_K_M GGUF run through llama.cpp (~400 MiB),
+        # grammar-constrained to {"artist","track"} JSON.
         "backend": "rules",
-        "model": "Qwen2.5-0.5B-Instruct",
-        "max_tokens": 96,
+        "model": "unsloth/Qwen3-0.6B-GGUF:Q4_K_M",
+        "max_tokens": 64,
     },
     "blacklist": {
         "video_ids": [],
@@ -122,8 +124,8 @@ class Config:
 
     # artist/track extraction
     extract_backend: str = "rules"
-    extract_model: str = "Qwen2.5-0.5B-Instruct"
-    extract_max_tokens: int = 96
+    extract_model: str = "unsloth/Qwen3-0.6B-GGUF:Q4_K_M"
+    extract_max_tokens: int = 64
 
     # google oauth
     google_credentials_json: str = ""

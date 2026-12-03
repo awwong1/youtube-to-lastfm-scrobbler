@@ -21,8 +21,9 @@ asked Last.fm for an official answer; this repository is the answer in code.
 Last.fm scrobbler: thin clients on the user’s device (a YouTube Music
 userscript, a CLI, a local intake server) plus a small central pipeline that
 makes the hard decisions — extracting artist/track from a video title with
-confidence scoring, filtering non-music, applying per-user blacklists, and
-cutting long mixes into Last.fm-compliant 5-minute radio slices with `streamid`.
+confidence scoring (rules by default, optionally adjudicated by a ~400 MiB
+local LLM), filtering non-music, applying per-user blacklists, and cutting
+long mixes into Last.fm-compliant 5-minute radio slices with `streamid`.
 
 **Who it’s for.**
 - **Last.fm** — a concrete, testable proposal of what a first-party YouTube
@@ -189,7 +190,7 @@ https://www.youtube.com/watch?v=bKmpSL0i-Oo   (Folded — Kehlani (90's R&B Remi
 | `policy.live_min_played_sec` | `30` | live floor (Last.fm rejects tracks under 30 s) |
 | `policy.live_fraction` | `0.25` | live: fraction of the track that must have played before it scrobbles |
 | `policy.live_max_wait_sec` | `240` | live: never wait longer than this for the scrobble to appear |
-| `extract.backend` | `rules` | artist/track extraction: `rules` (default, zero-dep), `hybrid`, or `model` (small local text model; needs `uv pip install -e .[model]`) |
+| `extract.backend` | `rules` | artist/track extraction: `rules` (default, zero-dep), `hybrid` (recommended), or `model` — the local LLM is Qwen3-0.6B Q4_K_M via llama.cpp, grammar-constrained to `{"artist","track"} JSON` (needs `uv pip install -e .[model]`; `ytlms extract --download` pre-fetches the ~400 MiB weights) |
 | `blacklist.video_ids/channels/title_regex` | empty | hard skips, checked first |
 | `whitelist.channels` | empty | always scrobble; artist = channel |
 
@@ -222,8 +223,10 @@ uv run python -m unittest discover -s tests -v
 
 ## Roadmap
 
-- Artist/track extraction: tests + model evaluation for the optional local
-  model backend (checkpoint in `ytlms/extract.py`)
+- Artist/track extraction: implemented — deterministic rules plus an optional
+  local Qwen3-0.6B (Q4_K_M, llama.cpp) backend with grammar-constrained JSON
+  output; the hybrid policy uses the model only where the rules are not
+  double-confirmed. Remaining: broader model evaluation and fine-tuning
 - Android/iOS clients via the same `/intake` contract (media-session hooks)
 - A learned music/non-music classifier behind `classify.py` (the interface
   is already isolated for this)

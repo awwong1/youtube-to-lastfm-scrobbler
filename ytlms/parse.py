@@ -26,6 +26,12 @@ _TRAILING_TAGS: tuple[re.Pattern, ...] = (
         re.I,
     ),
     re.compile(r"\s*[-–—|]\s*(?:official\s+)?(?:music|audio|video|lyrics?|4k|hd|visualizer)\s*$", re.I),
+    # Any bracketed qualifier that *starts* with "official" is a production
+    # tag, not part of the track name: (Official Visualizer), (Official
+    # Live), [Official Video], (official hd), (Official 4K Remastered),
+    # (Official). Version qualifiers like (Acoustic) or [Explicit] are kept
+    # -- they are part of the track's identity on Last.fm.
+    re.compile(r"[\(\[\{]\s*official(?:[\s\-–—:.][a-z0-9]+){0,3}\s*[\)\]\}]$", re.I),
 )
 
 # Separators that split "Artist - Title". Order matters (common first).
