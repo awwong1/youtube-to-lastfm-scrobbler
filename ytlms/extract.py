@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -237,8 +238,19 @@ class ModelExtractor:
         self.model_spec = model_spec
         self.max_tokens = max_tokens
         self._engine = engine
+        # The intake server handles each beat on its own thread, and a llama.cpp
+        # context is NOT thread-safe: two beats arriving close together could
+        # sample the shared context concurrently (observed crash:
+        # GGML_ASSERT(logits != nullptr) in llama_sampler_sample, aborting the
+        # whole process). Serialize every inference on this instance.
+        self._lock = threading.Lock()
 
     # -- engine ---------------------------------------------------------------
+
+    def _call_engine(self, prompt: str) -> str:
+        """Thread-safe engine call (one inference at a time per model)."""
+        with self._lock:
+            return self._get_engine()(prompt)
 
     def _resolve_path(self) -> Path:
         repo, filename = resolve_model(self.model_spec)
@@ -262,9 +274,10 @@ class ModelExtractor:
         import llama_cpp
 
         path = self._resolve_path()
-        # A 0.6B model at Q4_K_M needs ~400 MiB; keep the context small --
-        # titles are one or two lines. CPU-friendly defaults.
-        llm = llama_cpp.Llama(model_path=str(path), n_ctx=512, verbose=False)
+        # A 0.6B model at Q4_K_M needs ~400 MiB. 1024 tokens of context is
+        # plenty for the few-shot prompt (~500 tokens) + a long title + the
+        # grammar-capped 64-token answer, and stays cheap on CPU/Metal.
+        llm = llama_cpp.Llama(model_path=str(path), n_ctx=1024, verbose=False)
         # Grammar-constrained decoding: llama-cpp-python 0.3.x wants a
         # LlamaGrammar object; older releases accepted the raw GBNF
         # string directly. Support both so any install works.
@@ -294,7 +307,7 @@ class ModelExtractor:
     def extract(self, title: str, channel: str = "") -> Parsed:
         method = f"model({self.model_spec})"
         try:
-            raw = self._get_engine()(_prompt(title, channel))
+            raw = self._call_engine(_prompt(title, channel))
             data = json.loads(raw)
         except Exception as exc:  # noqa: BLE001 - any model hiccup degrades to low
             return Parsed("", (title or "").strip(), CONFIDENCE_LOW, f"model-error: {exc}")

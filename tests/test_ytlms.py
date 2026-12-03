@@ -237,6 +237,44 @@ class ModelExtractorTest(unittest.TestCase):
         self.assertEqual(parsed.track, "Someone's Song")
 
 
+    def test_concurrent_extractions_are_serialized(self) -> None:
+        # Regression: the intake server handles each beat on its own thread,
+        # and a shared llama.cpp context is NOT thread-safe -- concurrent
+        # sampling can abort the whole server process (observed:
+        # GGML_ASSERT(logits != nullptr) in llama_sampler_sample). Inference
+        # must be serialized per model instance.
+        active = 0
+        peak = 0
+        counter = threading.Lock()
+
+        def engine(prompt: str) -> str:
+            nonlocal active, peak
+            with counter:
+                active += 1
+                peak = max(peak, active)
+            time.sleep(0.02)  # widen the race window
+            with counter:
+                active -= 1
+            return '{"artist":"A","track":"T"}'
+
+        ext = ModelExtractor(engine=engine)
+        results: list = []
+        results_lock = threading.Lock()
+
+        def worker() -> None:
+            parsed = ext.extract("x - y", "chan")
+            with results_lock:
+                results.append(parsed)
+
+        threads = [threading.Thread(target=worker) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(peak, 1, "two inferences ran concurrently")
+        self.assertEqual(len(results), 8)
+
+
 class HybridExtractorTest(unittest.TestCase):
     def _boom(self, prompt: str) -> str:
         raise AssertionError("model must not be called for this case")
