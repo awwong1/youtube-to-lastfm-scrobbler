@@ -10,6 +10,16 @@ source” for Last.fm would look like. Built in response to
 
 **MIT-licensed. Python 3.11+. Zero runtime dependencies (stdlib only).**
 
+## See it work
+
+A real 55-second session, end to end: a track starts on YouTube Music, the
+toolbar badge follows each beat, the **now playing** indicator goes live on
+the Last.fm profile, and the scrobble lands.
+
+<p align="center">
+  <video src="assets/demo.mp4" poster="assets/demo-poster.png" controls width="720"></video>
+</p>
+
 ## Purpose
 
 **Why.** Last.fm has no first-party scrobble source for YouTube, even though
