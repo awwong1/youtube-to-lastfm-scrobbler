@@ -27,6 +27,9 @@ of a 30-second heartbeat.
   (`play`/`playing`/`timeupdate`/`ended`), the title element
   (`MutationObserver`), and same-document navigation (playlist "next"), so
   the content script keeps working across SPA navigation.
+- **Toolbar feedback**: the extension icon carries a status badge and a
+  tooltip, and a popup lists the recent beats — see [Toolbar
+  feedback](#toolbar-feedback-icon--badge) below.
 - The client stays deliberately thin: parsing, blacklists, classification,
   radio slicing, dedupe, and the live threshold all happen in the `ytlms`
   service.
@@ -71,6 +74,35 @@ If your Chrome build still blocks the beats (you'll see
 `youtube.com` / `music.youtube.com`, or allow the prompt when it appears.
 A direct content-script `fetch` remains as the automatic fallback path.
 
+## Toolbar feedback (icon + badge)
+
+The extension icon in the Chrome toolbar is a live status light, so you
+don't need to open DevTools to see what happened to a beat:
+
+| Badge    | Meaning                                                        |
+| -------- | -------------------------------------------------------------- |
+| `!` red  | server unreachable, or the last beat errored (run `ytlms serve`) |
+| `✓` green| last beat scrobbled (incl. radio slices)                       |
+| `NP` blue| last beat was a "now playing" start                             |
+| `–` amber| last beat was skipped (classifier or dedupe)                   |
+| `LNK` purple | the scrobbled video was just linked onto a Last.fm track page |
+| `●` grey/green | idle (green: server up, no beats yet; grey: unknown)         |
+
+- **Tooltip** (hover the icon): server state, the latest beat with
+  artist — track, and the time.
+- **Popup** (click the icon): server status plus the last dozen beats
+  (glyph, track, time), and a **Check server** button that pings
+  `/healthz` immediately.
+- The worker also pings `/healthz` every 30 s (`chrome.alarms`), so the
+  icon turns red within a minute if the server goes away — and back to
+  the last beat's color when it returns.
+- State lives in `chrome.storage.session` (per browser session), so the
+  badge survives service-worker restarts. Nothing leaves the machine;
+  the only traffic is still to `127.0.0.1:8787`.
+- Note: if the worker is down and a content script falls back to a direct
+  fetch, that beat still lands on the server but is *not* reflected on
+  the badge (the worker never saw it).
+
 ## Verify it's working
 
 With `ytlms serve` running, play a track and open DevTools on the tab
@@ -89,11 +121,13 @@ explains every decision.
 
 ## Notes
 
-- Manifest V3, one minimal background service worker (loopback relay only),
-  no remote code, no analytics — the only network traffic is to
-  `127.0.0.1:8787`.
-- To sign and distribute it via the Chrome Web Store later, add an icon;
-  nothing else here blocks that.
+- Manifest V3, one background service worker (loopback relay + badge state
+  in `chrome.storage.session`, health ping via `chrome.alarms`), no remote
+  code, no analytics — the only network traffic is to `127.0.0.1:8787`.
+- Permissions: `storage` (badge/event state) and `alarms` (30 s health
+  check) — both local, no remote endpoints of any kind. Icons ship in
+  `icons/` (16/32/48/128), so a Chrome Web Store build has nothing to
+  add.
 - A Tampermonkey alternative with identical logic lives at
   [`../userscript/ytm-scrobbler.user.js`](../userscript/ytm-scrobbler.user.js)
   (kept in sync with `content.js`).

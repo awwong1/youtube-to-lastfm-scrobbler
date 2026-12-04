@@ -1,0 +1,92 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>ytlms</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    width: 320px;
+    margin: 0;
+    font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: #14151a;
+    color: #e8e8ec;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    border-bottom: 1px solid #2a2c33;
+  }
+  header img { width: 20px; height: 20px; }
+  header .name { font-weight: 600; }
+  #status {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: #b9bcc4;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #757575; }
+  .dot.up { background: #43a047; }
+  .dot.down { background: #e53935; }
+  #events { max-height: 264px; overflow-y: auto; }
+  .ev {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    padding: 6px 12px;
+    border-bottom: 1px solid #22242b;
+  }
+  .ev .glyph { width: 28px; text-align: center; font-weight: 700; flex: none; }
+  .ev .label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .ev .detail { display: block; color: #8a8d95; font-size: 11px; }
+  .ev .time { color: #8a8d95; font-size: 11px; white-space: nowrap; flex: none; }
+  .kind-scrobble .glyph { color: #66bb6a; }
+  .kind-nowplaying .glyph { color: #42a5f5; }
+  .kind-skip .glyph { color: #ffb74d; }
+  .kind-error .glyph { color: #ef5350; }
+  .kind-link .glyph { color: #ab47bc; }
+  .kind-info .glyph { color: #9e9e9e; }
+  .empty { padding: 18px 12px; color: #8a8d95; }
+  footer {
+    padding: 8px 12px;
+    border-top: 1px solid #2a2c33;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  footer .hint { color: #8a8d95; font-size: 11px; flex: 1; }
+  button {
+    background: #23252d;
+    color: #e8e8ec;
+    border: 1px solid #343742;
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-size: 12px;
+    cursor: pointer;
+    flex: none;
+  }
+  button:hover { background: #2c2f3a; }
+</style>
+</head>
+<body>
+  <header>
+    <img src="icons/icon32.png" alt="">
+    <span class="name">ytlms</span>
+    <span id="status">
+      <span class="dot" id="dot"></span>
+      <span id="status-text">…</span>
+    </span>
+  </header>
+  <div id="events"></div>
+  <footer>
+    <span class="hint" id="hint"></span>
+    <button id="check">Check server</button>
+  </footer>
+  <script src="popup.js"></script>
+</body>
+</html>

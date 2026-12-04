@@ -76,6 +76,22 @@
     return meta ? meta.content : "";
   }
 
+  /**
+   * Report the link outcome to the background worker so the toolbar badge
+   * reflects it. This POST is same-origin (it never passes through the
+   * relay), so the worker would otherwise be blind to it.
+   */
+  function report(kind, label, detail) {
+    try {
+      chrome.runtime.sendMessage(
+        { type: "ytlms-status", kind: kind, label: label, detail: detail },
+        () => void chrome.runtime.lastError // swallow "no receiver"
+      );
+    } catch {
+      /* background unavailable — icon just won't update */
+    }
+  }
+
   async function addLink() {
     const t = trackFromUrl();
     if (!t) return; // not a track page
@@ -99,6 +115,7 @@
     body.set("url", ytUrl);
     body.set("ajax", "1");
 
+    const label = t.artist + " — " + t.track;
     try {
       const r = await fetch(endpoint, {
         method: "POST",
@@ -121,8 +138,14 @@
           ": " +
           (ok ? "added " + ytUrl : "skipped (http " + r.status + ")")
       );
+      if (ok) {
+        report("link", label, "linked " + ytUrl);
+      } else {
+        report("error", label, "link rejected (http " + r.status + ")");
+      }
     } catch (err) {
       console.warn("[ytlms] last.fm link add failed:", err.message);
+      report("error", label, "link POST failed: " + err.message);
     }
   }
 

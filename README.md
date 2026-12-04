@@ -94,7 +94,10 @@ pipeline resolves the playing video to `Naïka — For Gerard` and reports
     [extension/](extension/)): *event-driven* beats — one beat exactly when
     Last.fm's scrobble threshold is met (`≥ 30 s` played, `≥ half or 4 min`),
     and 30-second beats while a long mix plays so the service can emit
-    5-minute radio slices. No blind polling.
+    5-minute radio slices. No blind polling. The toolbar icon is a live
+    status light — badge shows server health and the last beat's outcome
+    (scrobbled / now-playing / skipped / linked / error), with a popup
+    listing recent beats.
   - a **Tampermonkey userscript** with identical logic for other
     browsers/engines
     ([userscript/ytm-scrobbler.user.js](userscript/ytm-scrobbler.user.js))
