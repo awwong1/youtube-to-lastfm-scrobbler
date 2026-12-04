@@ -284,6 +284,29 @@ $ ytlms where "https://www.last.fm/music/Folded/_/Kehlani+(90%27s+R&B+Remix)"
 https://www.youtube.com/watch?v=bKmpSL0i-Oo   (Folded — Kehlani (90's R&B Remix))
 ```
 
+### Auto-linking the video on the Last.fm track page
+
+Last.fm also lets a logged-in user attach a source video to a track page
+("Add YouTube video"), but there is **no public-API method** for it — it is a
+web-session call that needs your logged-in cookies *and* a CSRF token that is
+issued per page and bound to that page (and page GETs are bot-challenged). So
+this is done from the browser, not the server.
+
+The extension ships a small Last.fm companion (`extension/lastfm.js`) that runs
+on `last.fm/music/…` track pages. On load it:
+
+1. reads the artist + track from the URL,
+2. asks the server `GET /link?artist=…&track=…` (which reuses the scrobble →
+   video map above) for the scrobbled `youtu.be` URL,
+3. if there is one, POSTs it to that page's `+link/youtube` endpoint using the
+   page's **own** `csrfmiddlewaretoken` — same-origin, so it rides your existing
+   Last.fm session automatically.
+
+Re-adding the same link is idempotent, so it is safe on every visit. **No
+credentials are stored anywhere** — the user's own browser session does the
+work. Just visit a scrobbled track page (e.g. from your profile's Recent
+Tracks) and its YouTube video gets linked.
+
 ## Configuration reference
 
 | key | default | meaning |

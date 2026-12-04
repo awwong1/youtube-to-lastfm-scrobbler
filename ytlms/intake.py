@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from ytlms import __version__
 from ytlms.pipeline import Result, ScrobbleEvent, Service
@@ -66,6 +66,26 @@ def make_handler(service: Service):
                         "max_track_duration_sec": cfg.max_track_duration_sec,
                     },
                 })
+            elif path == "/link":
+                # What YouTube video did the user scrobble for this artist+track?
+                # The last.fm content script (extension/lastfm.js) asks this, then
+                # adds the returned URL to the track page using the page's own
+                # CSRF token. Reuses the existing scrobble -> video map.
+                params = parse_qs(urlparse(self.path).query)
+                artist = (params.get("artist") or [""])[0]
+                track = (params.get("track") or [""])[0]
+                hits = service.store.find_video(artist, track) if artist and track else []
+                video_id = hits[0].get("video_id", "") if hits else ""
+                if video_id:
+                    self._send_json(
+                        200,
+                        {
+                            "yt_url": "https://youtu.be/" + video_id,
+                            "video_id": video_id,
+                        },
+                    )
+                else:
+                    self._send_json(200, {})
             else:
                 self._send_json(404, {"error": "not found"})
 

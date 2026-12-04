@@ -901,6 +901,43 @@ class IntakeLiveTest(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_link_endpoint_returns_scrobbled_video(self) -> None:
+        # The last.fm companion script asks the server which YouTube video was
+        # scrobbled for a track, then links it on the page. Hermetic: seed the
+        # scrobble -> video map directly (no enrichment / network).
+        import json
+        import threading
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        from ytlms.intake import make_handler
+
+        cfg = Config()
+        store = Store(":memory:")
+        service = Service(cfg, store, FakeLastFM(), enable_google=False)
+        store.record_scrobble(
+            "Naïka", "LMALY", ts=1000.0, video_id="crOC-gBGdpE", source="yt_ext"
+        )
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(service))
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{port}/link?artist=Na%C3%AFka&track=LMALY"
+            ) as r:
+                out = json.loads(r.read())
+            self.assertEqual(out["yt_url"], "https://youtu.be/crOC-gBGdpE")
+            self.assertEqual(out["video_id"], "crOC-gBGdpE")
+
+            # Unknown track -> empty body (nothing to link).
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{port}/link?artist=Nope&track=Nowhere"
+            ) as r:
+                self.assertEqual(json.loads(r.read()), {})
+        finally:
+            server.shutdown()
+            server.server_close()
+
 
 # -- now-playing --------------------------------------------------------------
 

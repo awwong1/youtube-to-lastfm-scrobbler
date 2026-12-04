@@ -33,6 +33,21 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true; // respond asynchronously
   }
 
+  if (msg.type === "ytlms-link" && msg.artist && msg.track) {
+    const qs = "?artist=" + encodeURIComponent(msg.artist) +
+               "&track=" + encodeURIComponent(msg.track);
+    fetch(BASE + "/link" + qs, { cache: "no-store" })
+      .then(async (res) => ({
+        status: res.status,
+        body: await res.json().catch(() => ({})),
+      }))
+      .then(sendResponse)
+      .catch((err) =>
+        sendResponse({ ok: false, error: String((err && err.message) || err) })
+      );
+    return true; // respond asynchronously
+  }
+
   if (msg.type === "ytlms-beat" && msg.beat) {
     fetch(BASE + "/intake", {
       method: "POST",
