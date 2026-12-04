@@ -137,6 +137,59 @@ function nameOf(body) {
   return body.track || "";
 }
 
+const POLICY_KEYS = [
+  "live_min_played_sec",
+  "live_fraction",
+  "live_max_wait_sec",
+  "max_track_duration_sec",
+];
+
+function policyFrom(data) {
+  const p = data && data.policy;
+  if (!p) return null;
+  const out = { ts: Date.now() };
+  for (const k of POLICY_KEYS) {
+    if (typeof p[k] === "number") out[k] = p[k];
+  }
+  return out;
+}
+
+// Actions that end the "pending scrobble" window for the current track:
+// the scrobble landed, the track is done, or the threshold beat got a
+// definitive skip. (pending-radio deliberately does NOT end it — the mix
+// is still accumulating and a later tick will land the slice.)
+const FINAL_ACTIONS = new Set([
+  "scrobbled", "radio-scrobble", "would-scrobble", "would-radio-scrobble",
+  "skipped", "now-playing-cleared", "would-clear-now-playing",
+]);
+
+async function trackPending(beat, body) {
+  if (beat.event === "now_playing") {
+    // Track is playing and its scrobble beat has not happened yet. The
+    // popup uses started_ts + duration + the cached policy to show a live
+    // countdown to the service's own threshold.
+    const st = await getState();
+    st.pending = {
+      artist: (body && body.artist) || "",
+      track: (body && body.track) || "",
+      title: beat.title || "",
+      started_ts: Date.now(),
+      duration: beat.duration_sec || null,
+    };
+    await setState(st);
+    return;
+  }
+  const action = (body && body.action) || "";
+  if (action === "pending-radio") return; // still accumulating — keep open
+  if (beat.event === "ended" || FINAL_ACTIONS.has(action)) {
+    const st = await getState();
+    if (st.pending) {
+      st.pending = null;
+      await setState(st);
+    }
+  }
+}
+
 function beatOutcome(status, body) {
   body = body && typeof body === "object" ? body : {};
   if (status >= 400) {
@@ -180,8 +233,22 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === "ytlms-policy") {
     fetch(BASE + "/", { cache: "no-store" })
       .then(async (res) => {
-        await setServer(res.ok ? "up" : "down");
-        return res.ok ? res.json() : { ok: false, status: res.status };
+        if (!res.ok) {
+          await setServer("down");
+          return { ok: false, status: res.status };
+        }
+        await setServer("up");
+        const data = await res.json().catch(() => ({}));
+        const p = policyFrom(data);
+        if (p) {
+          // Cache the service's scrobble policy so the popup can show the
+          // same threshold the service enforces (single source of truth:
+          // it came from GET /, not a client-side copy).
+          const st = await getState();
+          st.policy = p;
+          await setState(st);
+        }
+        return data;
       })
       .then(sendResponse)
       .catch(async (err) => {
@@ -221,6 +288,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         await setServer(res.status < 500 ? "up" : "down");
         const out = beatOutcome(res.status, body);
         await record(out.kind, out.label, out.detail);
+        await trackPending(msg.beat, body);
         return { status: res.status, body };
       })
       .then(sendResponse)

@@ -90,9 +90,21 @@ don't need to open DevTools to see what happened to a beat:
 
 - **Tooltip** (hover the icon): server state, the latest beat with
   artist — track, and the time.
-- **Popup** (click the icon): server status plus the last dozen beats
-  (glyph, track, time), and a **Check server** button that pings
-  `/healthz` immediately.
+- **Popup** (click the icon): server status, a **Now playing** card, the
+  last dozen beats (glyph, track, time), and a **Check server** button
+  that pings `/healthz` immediately.
+- **Now-playing countdown**: while a track is playing but has not yet
+  met the scrobble threshold, the popup shows a progress bar and a live
+  "scrobbles in ~N s" counter. The worker records the track when its
+  `now_playing` beat arrives (parsed artist — track, duration, start
+  time) and clears it when the scrobble lands, the track ends, or the
+  threshold beat is definitively skipped (`pending-radio` keeps it open
+  for long mixes). The countdown uses the service's own policy, which
+  the worker caches from `GET /` — same formula the service enforces:
+  `min(max_wait, max(min_played, fraction × duration))`. Long mixes
+  (> `max_track_duration_sec`) show "radio slices every ~5 min" instead
+  of a countdown. The counter ticks locally while the popup is open and
+  re-renders the moment a beat lands (`chrome.storage.onChanged`).
 - The worker also pings `/healthz` every 30 s (`chrome.alarms`), so the
   icon turns red within a minute if the server goes away — and back to
   the last beat's color when it returns.
