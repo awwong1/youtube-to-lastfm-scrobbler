@@ -5,12 +5,17 @@
 # ytlms — a reference YouTube → Last.fm scrobbler
 
 <p align="center">
-  <video src="assets/demo.mp4" poster="assets/demo-poster.png" controls width="720"></video>
+  <a href="assets/demo.mp4" title="▶ Watch the 55-second demo">
+    <img src="assets/demo-poster.png"
+         alt="▶ ytlms in action — click to play the 55-second demo"
+         width="720"/>
+  </a>
 </p>
 
-<i>A real 55-second session, end to end: a track starts on YouTube Music, the
-toolbar badge follows each beat, the now-playing indicator goes live on the
-Last.fm profile, and the scrobble lands.</i>
+<i>▶ <b>Watch the demo</b> (55 s, click the image) — a real session end to end:
+a track starts on YouTube Music, the toolbar badge follows each beat, the
+now-playing indicator goes live on the Last.fm profile, and the scrobble
+lands.</i>
 
 A working reference implementation of what a first-party “YouTube scrobble
 source” for Last.fm would look like. Built in response to
