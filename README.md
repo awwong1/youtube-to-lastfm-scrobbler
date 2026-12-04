@@ -97,7 +97,9 @@ pipeline resolves the playing video to `Naïka — For Gerard` and reports
     5-minute radio slices. No blind polling. The toolbar icon is a live
     status light — badge shows server health and the last beat's outcome
     (scrobbled / now-playing / skipped / linked / error), with a popup
-    listing recent beats.
+    listing recent beats. The content script self-arms within ~2 s
+    regardless of when it was injected (even a tab restored at browser
+    startup) — see the [beat state machine](extension/README.md#beat-state-machine).
   - a **Tampermonkey userscript** with identical logic for other
     browsers/engines
     ([userscript/ytm-scrobbler.user.js](userscript/ytm-scrobbler.user.js))
@@ -113,7 +115,7 @@ pipeline resolves the playing video to `Naïka — For Gerard` and reports
   track starts and cleared when it ends — via `track.updateNowPlaying` /
   `track.removeNowPlaying`. (The legacy `track.update` name is no longer in
   the API package; the method moved — verified by signed probe.)
-- **67 tests**, hermetic (loopback only), covering parsing,
+- **71 tests**, hermetic (loopback only), covering parsing,
   classification, radio slicing, dedupe, blacklists, thread-safety of the
   intake store (including a concurrency regression test), the live
   threshold gate (unit + end-to-end over the real HTTP handler), the
@@ -140,7 +142,7 @@ cd youtube-to-lastfm-scrobbler
 uv venv
 uv pip install -e .            # zero runtime dependencies (stdlib only)
 
-# sanity check: 67 hermetic tests — no network, no credentials
+# sanity check: 71 hermetic tests — no network, no credentials
 uv run python -m unittest discover -s tests -v
 ```
 

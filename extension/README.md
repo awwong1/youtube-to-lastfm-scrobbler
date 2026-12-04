@@ -26,13 +26,57 @@ of a 30-second heartbeat.
 - Track changes are detected from the player `<video>` element
   (`play`/`playing`/`timeupdate`/`ended`), the title element
   (`MutationObserver`), and same-document navigation (playlist "next"), so
-  the content script keeps working across SPA navigation.
+  the content script keeps working across SPA navigation. A 1 s watchdog
+  self-heals the arming state if the script was injected after playback
+  already started (restored session, late reload) — see [Beat state
+  machine](#beat-state-machine).
 - **Toolbar feedback**: the extension icon carries a status badge and a
   tooltip, and a popup lists the recent beats — see [Toolbar
   feedback](#toolbar-feedback-icon--badge) below.
 - The client stays deliberately thin: parsing, blacklists, classification,
   radio slicing, dedupe, and the live threshold all happen in the `ytlms`
   service.
+
+## Beat state machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> Disarmed
+    Disarmed --> Capturing: playback starts — play/playing event,<br/>or the 1 s watchdog (self-heal)
+    Capturing --> Capturing: (video_id, title) still changing —<br/>playlist transition in progress
+    Capturing --> Live: pair stable across 2 captures →<br/>now_playing beat
+    Live --> Live: long-form: beat every 30 s →<br/>5-minute radio slices (streamid)
+    Live --> Scrobbled: played ≥ min(240 s, max(30 s, 25% × duration)) →<br/>scrobble beat
+    Live --> Cleared: ended beat — track ended
+    Scrobbled --> Disarmed: next track
+    Cleared --> Disarmed: next track
+    note right of Live
+        Every beat is a proposal. The server is the final
+        authority: parse → classify → blacklists → dedupe →
+        Last.fm. Skips are logged with a reason, never fatal.
+    end note
+```
+
+- **Capturing → Live** requires the `(video_id, title)` pair to be stable
+  across two consecutive captures. This waits out playlist transitions
+  (title updates one frame after the video element flips) so a
+  `now_playing` beat is never attributed to the track you left.
+- **Self-heal**: if the content script attaches *after* playback already
+  started (tab restored at launch, extension reloaded mid-track), the
+  play/playing events were missed — the 1 s watchdog notices a playing
+  video with no armed track and calls the same idempotent `capture()` path
+  until the track arms. Without this, such tracks never scrobbled at all.
+- **Live → Scrobbled** uses the service's own threshold, fetched from
+  `GET /`: `min(live_max_wait_sec, max(live_min_played_sec,
+  live_fraction × duration))` — default `min(240 s, max(30 s, 25% ×
+  duration))`. The client is a proposal; the server re-checks and holds
+  anything below its own gate.
+- **Long-form** (above `max_track_duration_sec`) never leaves Live: a beat
+  every 30 s lets the server cut Last.fm-compliant 5-minute radio slices
+  with a `streamid`; the first slice lands on the first eligible beat.
+- **Cleared** is the `ended` beat — it removes the now-playing indicator.
+  As a backstop, the server re-asserts now-playing whenever a scrobble
+  succeeds, so the profile badge always recovers.
 
 ## Prerequisite
 
