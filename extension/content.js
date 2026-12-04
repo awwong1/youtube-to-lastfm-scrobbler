@@ -314,6 +314,14 @@
         lastVideo = v;
         attach(v);
         capture();
+      } else if (v && !v.paused && !state.nowPlaying) {
+        // Self-heal: if the play/playing events were missed (the script was
+        // injected after playback started — session restore, extension
+        // loaded after the tab, slow injection), capture() is idempotent
+        // and its stability guard prevents a premature beat, so keep
+        // capturing until the track arms. Without this the script sits
+        // disarmed forever on a playing video.
+        capture();
       }
     }, 1000);
 
