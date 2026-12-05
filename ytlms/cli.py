@@ -120,6 +120,7 @@ def cmd_config(args) -> int:
             "min_duration_sec": cfg.min_duration_sec,
             "max_track_duration_sec": cfg.max_track_duration_sec,
             "radio_slice_sec": cfg.radio_slice_sec,
+            "radio_slice_long_form": cfg.radio_slice_long_form,
             "dedupe_window_sec": cfg.dedupe_window_sec,
             "live_min_played_sec": cfg.live_min_played_sec,
             "live_fraction": cfg.live_fraction,

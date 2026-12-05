@@ -20,9 +20,10 @@ of a 30-second heartbeat.
   from the service* (`GET /`) so the `ytlms` config stays the single source
   of truth; each beat also reports `played_sec`, and the service holds any
   beat that arrives before its own threshold.
-- **Long-form mixes** (> 30 min): posts a beat every 30 s *while playing*, so
-  the service can emit Last.fm-compliant 5-minute radio slices with a
-  `streamid`.
+- **Long-form videos** (> 30 min): treated as a **single track** — one
+  scrobble when the live threshold is met, exactly like any other video.
+  (A beat every 30 s *while playing* only happens when the service policy
+  opts into radio slicing: `radio_slice_long_form = true`.)
 - Track changes are detected from the player `<video>` element
   (`play`/`playing`/`timeupdate`/`ended`), the title element
   (`MutationObserver`), and same-document navigation (playlist "next"), so
@@ -45,7 +46,7 @@ stateDiagram-v2
     Disarmed --> Capturing: playback starts — play/playing event,<br/>or the 1 s watchdog (self-heal)
     Capturing --> Capturing: (video_id, title) still changing —<br/>playlist transition in progress
     Capturing --> Live: pair stable across 2 captures →<br/>now_playing beat
-    Live --> Live: long-form: beat every 30 s →<br/>5-minute radio slices (streamid)
+    Live --> Live: long-form with opt-in radio policy only:<br/>beat every 30 s → 5-minute slices (streamid)
     Live --> Scrobbled: played ≥ min(240 s, max(30 s, 25% × duration)) →<br/>scrobble beat
     Live --> Cleared: ended beat — track ended
     Scrobbled --> Disarmed: next track
@@ -71,9 +72,11 @@ stateDiagram-v2
   live_fraction × duration))` — default `min(240 s, max(30 s, 25% ×
   duration))`. The client is a proposal; the server re-checks and holds
   anything below its own gate.
-- **Long-form** (above `max_track_duration_sec`) never leaves Live: a beat
-  every 30 s lets the server cut Last.fm-compliant 5-minute radio slices
-  with a `streamid`; the first slice lands on the first eligible beat.
+- **Long-form** (above `max_track_duration_sec`) is a **single track** by
+  default: one scrobble at the live threshold, like any video. Only when the
+  policy opts into radio slicing (`radio_slice_long_form = true`) does it stay
+  in Live with a beat every 30 s, letting the server cut 5-minute radio
+  slices with a `streamid`.
 - **Cleared** is the `ended` beat — it removes the now-playing indicator.
   As a backstop, the server re-asserts now-playing whenever a scrobble
   succeeds, so the profile badge always recovers.
@@ -142,12 +145,12 @@ don't need to open DevTools to see what happened to a beat:
   "scrobbles in ~N s" counter. The worker records the track when its
   `now_playing` beat arrives (parsed artist — track, duration, start
   time) and clears it when the scrobble lands, the track ends, or the
-  threshold beat is definitively skipped (`pending-radio` keeps it open
-  for long mixes). The countdown uses the service's own policy, which
-  the worker caches from `GET /` — same formula the service enforces:
-  `min(max_wait, max(min_played, fraction × duration))`. Long mixes
-  (> `max_track_duration_sec`) show "radio slices every ~5 min" instead
-  of a countdown. The counter ticks locally while the popup is open and
+  threshold beat is definitively skipped (`pending-radio` keeps it open,
+  but only when radio slicing is on). The countdown uses the service's own
+  policy, which the worker caches from `GET /` — same formula the service
+  enforces: `min(max_wait, max(min_played, fraction × duration))`. Long
+  mixes countdown like any track by default; only with
+  `radio_slice_long_form = true` do they show "radio slices every ~5 min". The counter ticks locally while the popup is open and
   re-renders the moment a beat lands (`chrome.storage.onChanged`).
 - The worker also pings `/healthz` every 30 s (`chrome.alarms`), so the
   icon turns red within a minute if the server goes away — and back to

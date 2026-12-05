@@ -31,6 +31,9 @@ DEFAULTS: dict = {
         "max_track_duration_sec": 1800,
         # Slice length for radio scrobbling (Last.fm recommends 5 minutes).
         "radio_slice_sec": 300,
+        # A long video is ONE track: scrobble it once, like any other track.
+        # Set true only for genuine radio/stream semantics (5-minute slices).
+        "radio_slice_long_form": False,
         # Do not re-scrobble the same artist+track within this window.
         "dedupe_window_sec": 90,
         # Live scrobbling: a beat may scrobble once the track has played for
@@ -116,6 +119,7 @@ class Config:
     min_duration_sec: int = 30
     max_track_duration_sec: int = 1800
     radio_slice_sec: int = 300
+    radio_slice_long_form: bool = False
     dedupe_window_sec: int = 90
     # Live scrobbling threshold (see DEFAULTS for the clamp rule).
     live_min_played_sec: int = 30
@@ -214,6 +218,7 @@ class Config:
             min_duration_sec=int(policy.get("min_duration_sec", 30)),
             max_track_duration_sec=int(policy.get("max_track_duration_sec", 1800)),
             radio_slice_sec=int(policy.get("radio_slice_sec", 300)),
+            radio_slice_long_form=bool(policy.get("radio_slice_long_form", False)),
             dedupe_window_sec=int(policy.get("dedupe_window_sec", 90)),
             live_min_played_sec=int(policy.get("live_min_played_sec", 30)),
             live_fraction=float(policy.get("live_fraction", 0.25)),

@@ -349,9 +349,17 @@ class ClassifyTest(unittest.TestCase):
         )
         self.assertEqual(verdict.action, ACTION_SKIP)
 
-    def test_long_form_is_radio(self) -> None:
+    def test_long_form_is_a_single_track_by_default(self) -> None:
+        # A long YouTube video is ONE track by default: no radio slicing.
         verdict = score_event(
             title="Best 2010s Hits", source="ytm", duration_sec=7200
+        )
+        self.assertEqual(verdict.action, ACTION_SCROBBLE)
+
+    def test_long_form_is_radio_when_policy_opts_in(self) -> None:
+        verdict = score_event(
+            title="Best 2010s Hits", source="ytm", duration_sec=7200,
+            radio_slice_long_form=True,
         )
         self.assertEqual(verdict.action, ACTION_RADIO)
 
@@ -565,8 +573,26 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(result.action, "skipped")
         self.assertIn("blacklisted title", result.reason)
 
-    def test_radio_flow_slices_over_time(self) -> None:
+    def test_long_form_video_scrobbles_once_by_default(self) -> None:
+        # Regression: a long mix must not flood the library. One video is
+        # one track — a single scrobble under the default policy.
         service, client, _ = make_service()
+        event = ScrobbleEvent(
+            title="Best 2010s Hits Mix", channel="Mixes", source="ytm",
+            duration_sec=7200,  # no video_id: fully hermetic, no enrichment
+        )
+        r1 = service.handle_event(event, now=self.NOW)
+        self.assertEqual(r1.action, "scrobbled")
+        # A repeat beat within the dedupe window is rejected…
+        r2 = service.handle_event(event, now=self.NOW + 30)
+        self.assertEqual(r2.action, "skipped")
+        self.assertIn("duplicate", r2.reason)
+        # …and exactly one scrobble reached Last.fm.
+        self.assertEqual(len(client.calls), 1)
+
+    def test_radio_flow_slices_over_time(self) -> None:
+        # Opt-in radio semantics: only when the policy says so.
+        service, client, _ = make_service(radio_slice_long_form=True)
         event = ScrobbleEvent(
             title="Best 2010s Hits Mix", channel="Mixes", source="ytm",
             duration_sec=7200,  # no video_id: fully hermetic, no enrichment

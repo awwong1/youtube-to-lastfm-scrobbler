@@ -35,8 +35,10 @@ Last.fm scrobbler: thin clients on the user’s device (a YouTube Music
 userscript, a CLI, a local intake server) plus a small central pipeline that
 makes the hard decisions — extracting artist/track from a video title with
 confidence scoring (rules by default, optionally adjudicated by a ~400 MiB
-local LLM), filtering non-music, applying per-user blacklists, and cutting
-long mixes into Last.fm-compliant 5-minute radio slices with `streamid`.
+local LLM), filtering non-music, applying per-user blacklists, and — only
+when you opt in — cutting long mixes into Last.fm-compliant 5-minute radio
+slices with `streamid` (by default a long video is **one track**, scrobbled
+once).
 
 **Who it’s for.**
 - **Last.fm** — a concrete, testable proposal of what a first-party YouTube
@@ -94,7 +96,8 @@ pipeline resolves the playing video to `Naïka — For Gerard` and reports
 - **Decision pipeline** (`ytlms/pipeline.py`): enrich → blacklists →
   artist/track parsing with **confidence scoring** (low-confidence events are
   *skipped, not guessed*) → transparent music/non-music classification →
-  **Last.fm radio rules** for long mixes (5-minute slices with `streamid`).
+  **Last.fm radio rules** for long mixes (opt-in 5-minute slices with
+  `streamid`; by default a long video is one track).
 - **Google OAuth (desktop, PKCE + loopback)** for authoritative metadata:
   exact title, channel, duration, category (`videos.list`, 1 API unit,
   cached 24h). Requests the **read-only scope only**. Works with zero Google
@@ -105,9 +108,9 @@ pipeline resolves the playing video to `Naïka — For Gerard` and reports
 - **Thin clients**:
   - a **Chrome extension** (Manifest V3, the recommended client —
     [extension/](extension/)): *event-driven* beats — one beat exactly when
-    Last.fm's scrobble threshold is met (`≥ 30 s` played, `≥ half or 4 min`),
-    and 30-second beats while a long mix plays so the service can emit
-    5-minute radio slices. No blind polling. The toolbar icon is a live
+    Last.fm's scrobble threshold is met (`≥ 30 s` played, `≥ half or 4 min`).
+    A long mix is **one track** — a single scrobble, like any video (30-second
+    radio-slice ticks only when the policy opts in). No blind polling. The toolbar icon is a live
     status light — badge shows server health and the last beat's outcome
     (scrobbled / now-playing / skipped / linked / error), with a popup
     listing recent beats. The content script self-arms within ~2 s
@@ -262,8 +265,9 @@ once — `chrome://settings/content/localNetworkAccess`.)
 Then just listen: the now-playing badge appears on your
 [Last.fm profile](https://www.last.fm) within seconds of a track starting,
 each track scrobbles once its live threshold is crossed (25% played,
-floored at 30 s, capped at 4 min), and long mixes produce
-5-minute radio slices with a `streamid`.
+floored at 30 s, capped at 4 min), and a long mix is **one track** — a
+single scrobble, not a flood of slices (radio slicing is opt-in:
+`policy.radio_slice_long_form`).
 
 ### 6. CLI-only usage
 
@@ -335,8 +339,9 @@ Tracks) and its YouTube video gets linked.
 | `google.scope` | `youtube.readonly` | only the read-only scope is requested |
 | `policy.default` | `scrobble` | what to do with borderline (low-signal) events |
 | `policy.require_confident_parse` | `true` | skip when artist/track is a low-confidence guess |
-| `policy.max_track_duration_sec` | `1800` | longer → treated as a mix, scrobbled as radio slices |
-| `policy.radio_slice_sec` | `300` | Last.fm radio rule: 5-minute slices |
+| `policy.max_track_duration_sec` | `1800` | longer → treated as a long-form video (one track by default) |
+| `policy.radio_slice_long_form` | `false` | opt-in radio semantics: slice long-form videos into 5-minute scrobbles |
+| `policy.radio_slice_sec` | `300` | slice length when radio slicing is on (Last.fm radio rule: 5 minutes) |
 | `policy.dedupe_window_sec` | `90` | don’t re-scrobble the same track within this window |
 | `policy.live_min_played_sec` | `30` | live floor (Last.fm rejects tracks under 30 s) |
 | `policy.live_fraction` | `0.25` | live: fraction of the track that must have played before it scrobbles |

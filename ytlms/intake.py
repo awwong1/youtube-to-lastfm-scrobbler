@@ -64,6 +64,7 @@ def make_handler(service: Service):
                         "live_fraction": cfg.live_fraction,
                         "live_max_wait_sec": cfg.live_max_wait_sec,
                         "max_track_duration_sec": cfg.max_track_duration_sec,
+                        "radio_slice_long_form": cfg.radio_slice_long_form,
                     },
                 })
             elif path == "/link":

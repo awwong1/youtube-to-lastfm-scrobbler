@@ -142,6 +142,7 @@ const POLICY_KEYS = [
   "live_fraction",
   "live_max_wait_sec",
   "max_track_duration_sec",
+  "radio_slice_long_form",
 ];
 
 function policyFrom(data) {
@@ -149,7 +150,7 @@ function policyFrom(data) {
   if (!p) return null;
   const out = { ts: Date.now() };
   for (const k of POLICY_KEYS) {
-    if (typeof p[k] === "number") out[k] = p[k];
+    if (typeof p[k] === "number" || typeof p[k] === "boolean") out[k] = p[k];
   }
   return out;
 }

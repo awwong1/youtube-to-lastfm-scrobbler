@@ -69,6 +69,7 @@
 
     const longForm =
       policy && pending.duration &&
+      policy.radio_slice_long_form &&
       pending.duration > policy.max_track_duration_sec;
     if (longForm) {
       bar.classList.add("ready");

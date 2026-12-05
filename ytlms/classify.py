@@ -75,6 +75,7 @@ def score_event(
     is_whitelisted: bool = False,
     max_track_duration_sec: int = 1800,
     min_duration_sec: int = 30,
+    radio_slice_long_form: bool = False,
 ) -> Verdict:
     """Score a single event. High score -> scrobble, low -> skip.
 
@@ -115,9 +116,13 @@ def score_event(
             score -= 2
             notes.append(f"very short clip {duration_sec}s (-2)")
         elif duration_sec > max_track_duration_sec:
-            # Long-form is still music, just not a "track": slice it.
-            return Verdict(ACTION_RADIO, "long-form mix/radio "
-                           f"({duration_sec}s > {max_track_duration_sec}s)", score)
+            if radio_slice_long_form:
+                # Radio semantics: slice long-form per Last.fm rules.
+                return Verdict(ACTION_RADIO, "long-form mix/radio "
+                               f"({duration_sec}s > {max_track_duration_sec}s)", score)
+            # A long YouTube video is still ONE track: scrobble it once.
+            score += 1
+            notes.append(f"long-form video as a single track ({duration_sec}s) (+1)")
         else:
             score += 1
             notes.append(f"track-like duration {duration_sec}s (+1)")

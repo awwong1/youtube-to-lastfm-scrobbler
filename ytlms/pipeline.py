@@ -236,6 +236,7 @@ class Service:
             is_whitelisted=cfg.is_whitelisted_channel(event.channel),
             max_track_duration_sec=cfg.max_track_duration_sec,
             min_duration_sec=cfg.min_duration_sec,
+            radio_slice_long_form=cfg.radio_slice_long_form,
         )
         action = resolve_borderline(verdict, cfg.default)
         if action not in (ACTION_SCROBBLE, ACTION_RADIO):

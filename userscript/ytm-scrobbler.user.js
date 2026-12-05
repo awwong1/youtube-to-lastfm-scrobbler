@@ -20,8 +20,10 @@
  *   - regular tracks: ONE beat, fired when the track has played for the
  *     service's live threshold, fetched from GET / (single source of truth):
  *       min(live_max_wait_sec, max(live_min_played_sec, live_fraction * duration))
- *   - long-form mixes (> max_track_duration_sec): a beat every 30 s WHILE
- *     PLAYING, so the service can emit 5-minute radio slices with a streamid
+ *   - long-form videos (> max_track_duration_sec): ONE track, scrobbled
+ *     once via the live threshold — like any other track. (A beat every
+ *     30 s while playing only happens when the service policy opts into
+ *     radio slicing: radio_slice_long_form = true.)
  *   - track ends: an ended beat (clears Last.fm's now-playing indicator)
  *
  * Every beat reports `played_sec`; the service — not the client — is the
@@ -36,7 +38,7 @@
 
   const BASE = "http://127.0.0.1:8787";
   const INTAKE = BASE + "/intake";
-  const TICK_MS = 30000; // long-form heartbeat while playing
+  const TICK_MS = 30000; // long-form radio heartbeat (only when the service policy opts in)
 
   // Fallbacks mirror the service defaults; the real policy is fetched once.
   const POLICY = {
@@ -44,6 +46,7 @@
     live_fraction: 0.25,
     live_max_wait_sec: 240,
     max_track_duration_sec: 1800,
+    radio_slice_long_form: false, // opt-in radio slicing; default: one track per video
   };
   let policyFetched = false;
 
@@ -190,7 +193,14 @@
     const video = document.querySelector("video");
     if (video && isFinite(video.duration) && video.duration > 0) {
       state.duration = Math.round(video.duration);
-      if (state.duration > POLICY.max_track_duration_sec && !state.long) {
+      // Long-form radio ticks are opt-in: only when the service policy says
+      // so. By default a long video is ONE track — scrobbled once via the
+      // live threshold, exactly like a short one.
+      if (
+        POLICY.radio_slice_long_form &&
+        state.duration > POLICY.max_track_duration_sec &&
+        !state.long
+      ) {
         state.long = true;
         beat("long-form start");
         state.timer = setInterval(() => {
