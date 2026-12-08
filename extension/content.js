@@ -5,10 +5,24 @@
  * blacklists, radio slicing, dedupe, the live threshold) lives in the ytlms
  * service.
  *
- * Event model (no blind polling):
- *   - track change detected via the player <video> (play/playing) and the
- *     title element (MutationObserver) / location change
- *   - track starts: a now_playing beat (Last.fm's live "now playing" indicator)
+ * Event model — no polling:
+ *   - Track identity comes from ONE atomic snapshot: the player itself.
+ *     `#movie_player.getVideoData()` returns {video_id, title} from a single
+ *     object, so id and title cannot disagree — which is exactly how the old
+ *     two-source reads (URL ?v= vs <h1>) drifted out of sync during mix
+ *     transitions. URL/h1 remain only as fallbacks.
+ *   - Track changes are detected from YouTube's own signals: its SPA router
+ *     events (`yt-navigate-finish`, `yt-page-data-updated`), a patched
+ *     history.pushState/replaceState (backstop for playlist "next" and
+ *     back/forward), the player <video> events (play/playing/timeupdate/
+ *     ended), and a MutationObserver on the title element. A stale-node
+ *     guard ignores `ended` events fired by the PREVIOUS video node during
+ *     transitions (they used to re-arm duplicate now-playing beats).
+ *   - track starts: a now_playing beat, once the (video id, title) pair has
+ *     been observed stable on two captures. Events normally supply the second
+ *     observation; a one-shot confirmation timer covers the gap where none
+ *     arrives (injection mid-playback) — it reschedules at most once per
+ *     capture and stops as soon as the track arms or playback pauses.
  *   - regular tracks: ONE beat, fired when the track has played for the
  *     service's live threshold, fetched from GET / (single source of truth):
  *       min(live_max_wait_sec, max(live_min_played_sec, live_fraction * duration))
@@ -38,6 +52,7 @@
   const INTAKE = BASE + "/intake";
   const TICK_MS = 30000; // long-form radio heartbeat (only when the service policy opts in)
   const BG_TIMEOUT_MS = 4000; // worker relay timeout -> direct-fetch fallback
+  const ARM_CONFIRM_MS = 1000; // one-shot stability confirmation while arming
 
   /**
    * Ask the background service worker to make a loopback request.
@@ -89,14 +104,18 @@
     long: false, // long-form mode (radio ticks)
     nowPlaying: false, // now-playing beat already sent for this track
     timer: null,
-    // Now-playing stability guard. During a playlist transition the DOM <h1>
-    // and the URL ?v= update at different moments, so the (video id, title)
-    // pair can briefly disagree. We only fire now_playing once the same pair
-    // has been observed on two consecutive captures — that waits out the
-    // transition window and guarantees the pair is consistent.
+    // Now-playing stability guard. The player snapshot is atomic, but the
+    // URL/h1 fallback path can still straddle a transition, and even the
+    // player's own data updates in two steps (id first, title a frame
+    // later). We only fire now_playing once the same pair has been observed
+    // on two consecutive captures — that waits out the transition window.
     lastPair: "", // `${videoId}\u0000${title}` seen on the previous capture
     stablePair: false, // true when the current pair equals lastPair
   };
+
+  let observedTitleEl = null; // title element currently under observation
+  let lastVideoNode = null; // <video> node we have listeners attached to
+  let armTimer = null; // pending one-shot stability confirmation
 
   async function fetchPolicy() {
     if (policyFetched) return;
@@ -119,7 +138,7 @@
     // else: server not up yet — defaults stand; the beat will be dropped
   }
 
-  function videoId() {
+  function videoIdFromUrl() {
     try {
       return new URL(location.href).searchParams.get("v") || "";
     } catch {
@@ -147,6 +166,28 @@
   function currentTitle() {
     const el = titleElement();
     return cleanTitle((el && el.textContent) || document.title);
+  }
+
+  /**
+   * Atomic snapshot of what the player is actually playing. getVideoData()
+   * returns {video_id, title} from ONE object, so the pair cannot disagree —
+   * the root-cause fix for the scrobbler tracking a different video than the
+   * one on screen during mix transitions. URL/h1 are fallbacks only (older
+   * builds, music.youtube.com quirks).
+   */
+  function playerSnapshot() {
+    let data = null;
+    try {
+      const player = document.querySelector("#movie_player");
+      if (player && typeof player.getVideoData === "function") {
+        data = player.getVideoData();
+      }
+    } catch {
+      /* player mid-swap — fall through to the URL/h1 path */
+    }
+    const vid = (data && data.video_id) || videoIdFromUrl();
+    const title = cleanTitle((data && data.title) || currentTitle());
+    return { vid, title };
   }
 
   async function beat(reason, event = "scrobble") {
@@ -225,14 +266,43 @@
     }
   }
 
+  /** Observe the title element — re-observing when navigation replaces it. */
+  function observeTitle() {
+    const el = titleElement();
+    if (!el || el === observedTitleEl) return;
+    observedTitleEl = el;
+    new MutationObserver(() => capture()).observe(el, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+  }
+
+  /**
+   * One-shot stability confirmation — the only timer in the detection path.
+   * The stability guard needs a second observation of the same pair before
+   * the now-playing beat fires; events normally supply it, but if none
+   * arrives (script injected mid-playback, quiet DOM) this covers the gap.
+   * It reschedules at most once per capture and stops as soon as the track
+   * arms or playback pauses — a bounded arming check, not a poll loop.
+   */
+  function scheduleArmCheck() {
+    if (armTimer) return;
+    armTimer = setTimeout(() => {
+      armTimer = null;
+      const video = document.querySelector("video");
+      if (video && !video.paused && !state.nowPlaying) capture();
+    }, ARM_CONFIRM_MS);
+  }
+
   function capture() {
-    const vid = videoId();
-    const title = currentTitle();
-    if (vid && vid !== state.videoId) {
-      // New track, confirmed by the URL video id (the authoritative signal).
+    observeTitle(); // the <h1> can be replaced during navigation
+    const snap = playerSnapshot();
+    if (snap.vid && snap.vid !== state.videoId) {
+      // New track, confirmed by the player's own video id (authoritative).
       Object.assign(state, {
-        videoId: vid,
-        title: title, // DOM may not have caught up yet; that's fine
+        videoId: snap.vid,
+        title: snap.title,
         duration: 0,
         sent: false,
         long: false,
@@ -242,18 +312,23 @@
       });
       stopTicks();
       fetchPolicy();
-    } else if (title && title !== state.title) {
-      // Title-only change while the video id is unchanged. This happens in
-      // the benign player-ready race (label appears after the video id was
-      // set) AND in a transition where the DOM has already flipped to the
-      // next track but the URL still names the current one. In both cases we
-      // remember the label but mark the pair unstable: it only becomes
-      // now-eligible once it stops changing.
-      state.title = title;
+    } else if (snap.title && snap.title !== state.title) {
+      // Title moved under a known id. Benign in the player-ready race (the
+      // label appears after the id was set); also a transition where the DOM
+      // has flipped but the snapshot hasn't settled. Remember it, mark the
+      // pair unstable: now-eligible only once it stops changing.
+      state.title = snap.title;
       state.stablePair = false;
     }
 
     const video = document.querySelector("video");
+    if (video && video !== lastVideoNode) {
+      // Same-document navigation can swap the video node; attach listeners
+      // to the live one. Stale nodes keep their listeners but their `ended`
+      // events are ignored (see attach()).
+      lastVideoNode = video;
+      attach(video);
+    }
     if (video && isFinite(video.duration) && video.duration > 0) {
       state.duration = Math.round(video.duration);
       // Long-form radio ticks are opt-in: only when the service policy says
@@ -278,7 +353,7 @@
     // the media is actually playing, and both fields are present. Requiring
     // stability is the root-cause guard: it prevents firing a beat whose title
     // and video id belong to different tracks, which is what produced
-    // mis-attributed "now playing" badges.
+    // mis-attributed "now playing" badges on the fallback path.
     const pair = state.videoId + "\u0000" + state.title;
     state.stablePair = pair === state.lastPair;
     state.lastPair = pair;
@@ -288,6 +363,8 @@
     ) {
       state.nowPlaying = true;
       beat("track started", "now_playing");
+    } else if (video && !video.paused && !state.nowPlaying) {
+      scheduleArmCheck();
     }
   }
 
@@ -296,6 +373,12 @@
     video.addEventListener("playing", capture, { passive: true });
     video.addEventListener("timeupdate", onProgress, { passive: true });
     video.addEventListener("ended", () => {
+      // Stale-node guard: during mix transitions the PREVIOUS video node can
+      // fire `ended` after the new track has already started. Only the live
+      // node's ended event means anything — a stale one used to reset
+      // nowPlaying and re-fire duplicate now-playing beats for the same
+      // track seconds apart.
+      if (video !== document.querySelector("video")) return;
       state.sent = true;
       state.nowPlaying = false;
       stopTicks();
@@ -303,37 +386,39 @@
     }, { passive: true });
   }
 
+  /**
+   * Backstop for URL changes when YouTube's router events don't fire
+   * (playlist "next", back/forward). The event-based replacement for the old
+   * 1 s location.href poll.
+   */
+  function patchHistory() {
+    const fire = () => capture();
+    for (const name of ["pushState", "replaceState"]) {
+      const orig = history[name].bind(history);
+      history[name] = function (...args) {
+        const out = orig(...args);
+        fire();
+        return out;
+      };
+    }
+    window.addEventListener("popstate", fire);
+  }
+
   function init() {
     const video = document.querySelector("video");
-    if (video) attach(video);
+    if (video) {
+      lastVideoNode = video;
+      attach(video);
+    }
 
-    // Title changes (SPA navigation keeps this script alive).
-    const mo = new MutationObserver(() => capture());
-    const el = titleElement();
-    if (el) mo.observe(el, { childList: true, characterData: true, subtree: true });
+    // YouTube's own SPA router events: the authoritative "navigation done"
+    // signal for same-document transitions (playlist autoplay, next track).
+    // They fire after the URL and page data have settled.
+    document.addEventListener("yt-navigate-finish", () => capture());
+    document.addEventListener("yt-page-data-updated", () => capture());
 
-    // Same-document navigation (playlist "next") can swap the video node.
-    let lastHref = location.href;
-    let lastVideo = video;
-    setInterval(() => {
-      const v = document.querySelector("video");
-      if (location.href !== lastHref) {
-        lastHref = location.href;
-        capture();
-      } else if (v && v !== lastVideo) {
-        lastVideo = v;
-        attach(v);
-        capture();
-      } else if (v && !v.paused && !state.nowPlaying) {
-        // Self-heal: if the play/playing events were missed (the script was
-        // injected after playback started — session restore, extension
-        // loaded after the tab, slow injection), capture() is idempotent
-        // and its stability guard prevents a premature beat, so keep
-        // capturing until the track arms. Without this the script sits
-        // disarmed forever on a playing video.
-        capture();
-      }
-    }, 1000);
+    patchHistory();
+    observeTitle();
 
     fetchPolicy();
     capture();

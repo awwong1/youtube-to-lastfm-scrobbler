@@ -110,7 +110,10 @@ pipeline resolves the playing video to `Naïka — For Gerard` and reports
     [extension/](extension/)): *event-driven* beats — one beat exactly when
     Last.fm's scrobble threshold is met (`≥ 30 s` played, `≥ half or 4 min`).
     A long mix is **one track** — a single scrobble, like any video (30-second
-    radio-slice ticks only when the policy opts in). No blind polling. The toolbar icon is a live
+    radio-slice ticks only when the policy opts in). No blind polling: track
+    identity comes from one atomic player snapshot (`getVideoData()` — id and
+    title can't disagree mid-transition), and track changes ride YouTube's own
+    router events. The toolbar icon is a live
     status light — badge shows server health and the last beat's outcome
     (scrobbled / now-playing / skipped / linked / error), with a popup
     listing recent beats. The content script self-arms within ~2 s

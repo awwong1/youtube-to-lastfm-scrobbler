@@ -24,13 +24,24 @@ of a 30-second heartbeat.
   scrobble when the live threshold is met, exactly like any other video.
   (A beat every 30 s *while playing* only happens when the service policy
   opts into radio slicing: `radio_slice_long_form = true`.)
-- Track changes are detected from the player `<video>` element
-  (`play`/`playing`/`timeupdate`/`ended`), the title element
-  (`MutationObserver`), and same-document navigation (playlist "next"), so
-  the content script keeps working across SPA navigation. A 1 s watchdog
-  self-heals the arming state if the script was injected after playback
-  already started (restored session, late reload) — see [Beat state
-  machine](#beat-state-machine).
+- **Track identity is one atomic snapshot**: `#movie_player.getVideoData()`
+  returns `{video_id, title}` from a single object, so the id and title can
+  never disagree — the root-cause fix for the scrobbler tracking a different
+  video than the one on screen during mix transitions (the old design read
+  them from two places, URL `?v=` vs `<h1>`, which flip at different moments).
+- Track changes are detected entirely from events — YouTube's own SPA router
+  (`yt-navigate-finish`, `yt-page-data-updated`), a patched
+  `history.pushState`/`replaceState` (backstop for playlist "next" and
+  back/forward), the player `<video>` element
+  (`play`/`playing`/`timeupdate`/`ended`), and a `MutationObserver` on the
+  title element. No polling loop: a one-shot confirmation timer only covers
+  the arming gap when the script was injected after playback already started
+  (restored session, late reload) — see [Beat state machine](#beat-state-machine).
+- A **stale-node guard** ignores `ended` events fired by the *previous* video
+  node during transitions — they used to re-arm duplicate now-playing beats
+  for the same track seconds apart. The server also collapses duplicate
+  `now_playing` reports of the same track within a 10 s window into one
+  Last.fm call.
 - **Toolbar feedback**: the extension icon carries a status badge and a
   tooltip, and a popup lists the recent beats — see [Toolbar
   feedback](#toolbar-feedback-icon--badge) below.
@@ -43,7 +54,7 @@ of a 30-second heartbeat.
 ```mermaid
 stateDiagram-v2
     [*] --> Disarmed
-    Disarmed --> Capturing: playback starts — play/playing event,<br/>or the 1 s watchdog (self-heal)
+    Disarmed --> Capturing: playback starts — play/playing event,<br/>yt-navigate-finish / yt-page-data-updated,<br/>or the one-shot arm confirmation (self-heal)
     Capturing --> Capturing: (video_id, title) still changing —<br/>playlist transition in progress
     Capturing --> Live: pair stable across 2 captures →<br/>now_playing beat
     Live --> Live: long-form with opt-in radio policy only:<br/>beat every 30 s → 5-minute slices (streamid)
@@ -59,14 +70,17 @@ stateDiagram-v2
 ```
 
 - **Capturing → Live** requires the `(video_id, title)` pair to be stable
-  across two consecutive captures. This waits out playlist transitions
-  (title updates one frame after the video element flips) so a
-  `now_playing` beat is never attributed to the track you left.
+  across two consecutive captures. The pair comes from one atomic player
+  snapshot (`getVideoData()`), but even that updates in two steps during a
+  transition (id first, title a frame later) — and the URL/h1 fallback path
+  can straddle it outright. Two identical observations wait the window out so
+  a `now_playing` beat is never attributed to the track you left.
 - **Self-heal**: if the content script attaches *after* playback already
   started (tab restored at launch, extension reloaded mid-track), the
-  play/playing events were missed — the 1 s watchdog notices a playing
-  video with no armed track and calls the same idempotent `capture()` path
-  until the track arms. Without this, such tracks never scrobbled at all.
+  play/playing events were missed. A one-shot confirmation timer (~1 s,
+  rescheduled at most once per capture) calls the same idempotent `capture()`
+  path until the track arms or playback pauses — a bounded arming check,
+  not a poll loop. Without it, such tracks never scrobbled at all.
 - **Live → Scrobbled** uses the service's own threshold, fetched from
   `GET /`: `min(live_max_wait_sec, max(live_min_played_sec,
   live_fraction × duration))` — default `min(240 s, max(30 s, 25% ×

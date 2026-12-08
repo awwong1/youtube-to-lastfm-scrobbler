@@ -38,6 +38,12 @@ NOW_PLAYING_CLEARED = "now-playing-cleared"
 WOULD_NOW_PLAYING = "would-now-playing"
 WOULD_CLEAR_NOW_PLAYING = "would-clear-now-playing"
 
+# Duplicate now_playing suppression window. Two clients (extension +
+# userscript in the same browser) or a double-fired beat can report the same
+# track within seconds; inside this window the repeat collapses to one
+# Last.fm call and one event-log row instead of a duplicate "NP" entry.
+NOW_PLAYING_DEDUPE_SEC = 10.0
+
 
 def scrobble_threshold(cfg: Config, duration_sec: int | None) -> int:
     """Seconds a track must have played before a beat may scrobble.
@@ -116,6 +122,10 @@ class Service:
         # intake server is threaded.
         self._latest_video_id = ""
         self._latest_lock = threading.Lock()
+        # Duplicate now_playing suppression: (video_id-or-name, ts) of the
+        # last accepted now-playing beat. Guarded like _latest above.
+        self._last_now_playing: tuple[str, float] | None = None
+        self._np_lock = threading.Lock()
 
     # -- now-playing badge guard --------------------------------------------
 
@@ -379,6 +389,22 @@ class Service:
                 artist=artist, track=track, dry_run=True, meta=meta,
             )
         self._require_client()
+        # Duplicate suppression: the same track reported again within
+        # NOW_PLAYING_DEDUPE_SEC (double-fired beat, or a second client)
+        # does not need another Last.fm call — updateNowPlaying is
+        # idempotent, and the badge already shows this track.
+        key = event.video_id or f"{artist}|{track}"
+        with self._np_lock:
+            if (
+                self._last_now_playing is not None
+                and self._last_now_playing[0] == key
+                and now - self._last_now_playing[1] < NOW_PLAYING_DEDUPE_SEC
+            ):
+                return Result(
+                    NOW_PLAYING, "already active (duplicate suppressed)",
+                    artist=artist, track=track, dry_run=False, meta=meta,
+                )
+            self._last_now_playing = (key, now)
         self.lastfm.update_now_playing(  # type: ignore[union-attr]
             artist, track, duration=event.duration_sec
         )

@@ -1033,6 +1033,36 @@ class NowPlayingTest(unittest.TestCase):
         self.assertEqual(result.action, "would-clear-now-playing")
         self.assertEqual(client.now_playing_cleared, 0)
 
+    def test_now_playing_duplicate_within_window_suppressed(self) -> None:
+        # Two clients (extension + userscript in the same browser) or a
+        # double-fired beat reporting the same track within
+        # NOW_PLAYING_DEDUPE_SEC collapse to ONE Last.fm call — no duplicate
+        # "NP" rows in the event log.
+        service, client, _ = make_service()
+        event = ScrobbleEvent(
+            title="A - B", channel="A", source="yt_ext",
+            duration_sec=200, event="now_playing",
+        )
+        r1 = service.handle_event(event, now=self.NOW)
+        r2 = service.handle_event(event, now=self.NOW + 3)
+        self.assertEqual(r1.action, "now-playing")
+        self.assertEqual(r1.reason, "ok")
+        self.assertEqual(r2.action, "now-playing")
+        self.assertIn("duplicate suppressed", r2.reason)
+        self.assertEqual(len(client.now_playing), 1)
+
+    def test_now_playing_dedupe_window_expires(self) -> None:
+        # Past the window the same track is a fresh report (e.g. replayed).
+        service, client, _ = make_service()
+        event = ScrobbleEvent(
+            title="A - B", channel="A", source="yt_ext",
+            duration_sec=200, event="now_playing",
+        )
+        service.handle_event(event, now=self.NOW)
+        r2 = service.handle_event(event, now=self.NOW + 30)
+        self.assertEqual(r2.reason, "ok")
+        self.assertEqual(len(client.now_playing), 2)
+
 
 # -- where lookup ---------------------------------------------------------------
 
