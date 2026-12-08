@@ -24,11 +24,13 @@ of a 30-second heartbeat.
   scrobble when the live threshold is met, exactly like any other video.
   (A beat every 30 s *while playing* only happens when the service policy
   opts into radio slicing: `radio_slice_long_form = true`.)
-- **Track identity is one atomic snapshot**: `#movie_player.getVideoData()`
-  returns `{video_id, title}` from a single object, so the id and title can
-  never disagree — the root-cause fix for the scrobbler tracking a different
-  video than the one on screen during mix transitions (the old design read
-  them from two places, URL `?v=` vs `<h1>`, which flip at different moments).
+- **Track identity is one snapshot, ordered by signal speed**: the video id
+  comes from the URL's `?v=` first — it flips at navigation commit, *before*
+  `getVideoData()` updates, so transitions are seen immediately instead of
+  through stale player data. The title comes from `#movie_player.getVideoData()`
+  (one object with the id — no DOM race), with `<h1>`/document.title as
+  fallbacks. Any brief id/title disagreement during a transition is held by
+  the stability guard, so a mismatched pair never fires a beat.
 - Track changes are detected entirely from events — YouTube's own SPA router
   (`yt-navigate-finish`, `yt-page-data-updated`), a patched
   `history.pushState`/`replaceState` (backstop for playlist "next" and
@@ -37,11 +39,16 @@ of a 30-second heartbeat.
   title element. No polling loop: a one-shot confirmation timer only covers
   the arming gap when the script was injected after playback already started
   (restored session, late reload) — see [Beat state machine](#beat-state-machine).
-- A **stale-node guard** ignores `ended` events fired by the *previous* video
-  node during transitions — they used to re-arm duplicate now-playing beats
-  for the same track seconds apart. The server also collapses duplicate
-  `now_playing` reports of the same track within a 10 s window into one
-  Last.fm call.
+- **Deferred `ended` classification**: YouTube *reuses* the same `<video>`
+  element across autoplay transitions, and handling `ended` immediately reset
+  the arming state while player data still named the finished track —
+  re-firing its now-playing beat a second later (duplicate NPs; Last.fm's
+  badge stuck on the previous track). So `ended` waits ~1.2 s and classifies:
+  player already moved on → do nothing (the new track's NP replaces the
+  badge); replay from the top → re-arm; genuine end → clear the indicator.
+  A stale-node guard additionally ignores `ended` events fired by a *swapped-
+  out* video node. The server also collapses duplicate `now_playing` reports
+  of the same track within a 10 s window into one Last.fm call.
 - **Toolbar feedback**: the extension icon carries a status badge and a
   tooltip, and a popup lists the recent beats — see [Toolbar
   feedback](#toolbar-feedback-icon--badge) below.

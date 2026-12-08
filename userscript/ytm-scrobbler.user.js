@@ -55,6 +55,7 @@
   const INTAKE = BASE + "/intake";
   const TICK_MS = 30000; // long-form radio heartbeat (only when the service policy opts in)
   const ARM_CONFIRM_MS = 1000; // one-shot stability confirmation while arming
+  const ENDED_CONFIRM_MS = 1200; // deferred ended classification (end vs replay vs transition)
 
   // Fallbacks mirror the service defaults; the real policy is fetched once.
   const POLICY = {
@@ -132,11 +133,18 @@
   }
 
   /**
-   * Atomic snapshot of what the player is actually playing. getVideoData()
-   * returns {video_id, title} from ONE object, so the pair cannot disagree —
-   * the root-cause fix for the scrobbler tracking a different video than the
-   * one on screen during mix transitions. URL/h1 are fallbacks only (older
-   * builds, music.youtube.com quirks).
+   * Snapshot of what the player is actually playing.
+   *
+   * Video id: the URL's ?v= FIRST. It flips at navigation commit (pushState),
+   * before getVideoData() updates — so a capture taken during an autoplay
+   * transition sees the NEW id immediately instead of stale player data
+   * (which used to re-arm a now_playing beat for the track that just ended).
+   * The stability guard still waits out the title lag, so a mismatched pair
+   * never fires a beat.
+   *
+   * Title: getVideoData() first (one object with the id — no DOM race),
+   * h1/document.title as fallbacks. URL/h1 remain the fallback for both when
+   * the player API is unavailable (older builds, music.youtube.com quirks).
    */
   function playerSnapshot() {
     let data = null;
@@ -148,7 +156,7 @@
     } catch {
       /* player mid-swap — fall through to the URL/h1 path */
     }
-    const vid = (data && data.video_id) || videoIdFromUrl();
+    const vid = videoIdFromUrl() || (data && data.video_id) || "";
     const title = cleanTitle((data && data.title) || currentTitle());
     return { vid, title };
   }
@@ -324,14 +332,35 @@
     video.addEventListener("ended", () => {
       // Stale-node guard: during mix transitions the PREVIOUS video node can
       // fire `ended` after the new track has already started. Only the live
-      // node's ended event means anything — a stale one used to reset
-      // nowPlaying and re-fire duplicate now-playing beats for the same
-      // track seconds apart.
+      // node's ended event means anything.
       if (video !== document.querySelector("video")) return;
-      state.sent = true;
-      state.nowPlaying = false;
-      stopTicks();
-      beat("track ended", "ended");
+      // Deferred classification. YouTube REUSES the same <video> element
+      // across autoplay transitions, and getVideoData() lags the switch —
+      // handling `ended` immediately reset nowPlaying while the snapshot
+      // still named the finished track, re-firing its now_playing beat a
+      // second later (duplicate NPs; Last.fm's badge stuck on the previous
+      // track). So wait one beat and classify by what the world looks like:
+      setTimeout(() => {
+        const snap = playerSnapshot();
+        const cur = document.querySelector("video");
+        if (snap.vid && snap.vid !== state.videoId) {
+          // The player has already moved on — a capture is mid-flight and
+          // the new track's now_playing beat will replace the badge.
+          return;
+        }
+        if (cur === video && !video.paused && video.currentTime < 5) {
+          // Replay from the top: re-arm so the badge comes back.
+          state.nowPlaying = false;
+          capture();
+          return;
+        }
+        // Genuine end: clear Last.fm's indicator and disarm the threshold
+        // beat for this track.
+        state.sent = true;
+        stopTicks();
+        state.nowPlaying = false;
+        beat("track ended", "ended");
+      }, ENDED_CONFIRM_MS);
     }, { passive: true });
   }
 
