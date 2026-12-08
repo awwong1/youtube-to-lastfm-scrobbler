@@ -111,12 +111,14 @@ pipeline resolves the playing video to `Naïka — For Gerard` and reports
     Last.fm's scrobble threshold is met (`≥ 30 s` played, `≥ half or 4 min`).
     A long mix is **one track** — a single scrobble, like any video (30-second
     radio-slice ticks only when the policy opts in). No blind polling: track
-    identity comes from one atomic player snapshot (`getVideoData()` — id and
-    title can't disagree mid-transition), and track changes ride YouTube's own
-    router events. The toolbar icon is a live
+    identity comes from one atomic player snapshot (`getVideoData()`), gated
+    by a 2.5 s settle window so id and title can't fire a mis-attributed
+    now-playing beat mid-transition, plus a bounded catch-up chain when the
+    URL outruns player data — and track changes ride YouTube's own router
+    events. The toolbar icon is a live
     status light — badge shows server health and the last beat's outcome
     (scrobbled / now-playing / skipped / linked / error), with a popup
-    listing recent beats. The content script self-arms within ~2 s
+    listing recent beats. The content script self-arms within a few seconds
     regardless of when it was injected (even a tab restored at browser
     startup) — see the [beat state machine](extension/README.md#beat-state-machine).
   - a **Tampermonkey userscript** with identical logic for other

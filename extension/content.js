@@ -23,6 +23,14 @@
  *     observation; a one-shot confirmation timer covers the gap where none
  *     arrives (injection mid-playback) — it reschedules at most once per
  *     capture and stops as soon as the track arms or playback pauses.
+ *   - transition settle: getVideoData() flips video_id and title at DIFFERENT
+ *     moments, so two captures a second apart can agree on a straddled pair
+ *     (new id + lagging old title) mid-transition. The beat therefore also
+ *     requires both fields to have been quiet for SETTLE_MS (2.5 s); any title
+ *     change restarts that window. And when the URL and the player disagree
+ *     (navigation committed, player data lagging), a bounded catch-up chain
+ *     re-captures once per second until the player catches up — or 10 tries
+ *     elapse — so state can never stay stuck on the finished track.
  *   - regular tracks: ONE beat, fired when the track has played for the
  *     service's live threshold, fetched from GET / (single source of truth):
  *       min(live_max_wait_sec, max(live_min_played_sec, live_fraction * duration))
@@ -54,6 +62,8 @@
   const BG_TIMEOUT_MS = 4000; // worker relay timeout -> direct-fetch fallback
   const ARM_CONFIRM_MS = 1000; // one-shot stability confirmation while arming
   const ENDED_CONFIRM_MS = 1200; // deferred ended classification (end vs replay vs transition)
+  const SETTLE_MS = 2500; // quiet time after an id/title change before NP may fire
+  const CATCHUP_TRIES = 10; // bounded transition catch-up chain length
 
   /**
    * Ask the background service worker to make a loopback request.
@@ -112,6 +122,7 @@
     // on two consecutive captures — that waits out the transition window.
     lastPair: "", // `${videoId}\u0000${title}` seen on the previous capture
     stablePair: false, // true when the current pair equals lastPair
+    changedAt: 0, // ms timestamp of the last id or title change (settle window)
   };
 
   let observedTitleEl = null; // title element currently under observation
@@ -264,9 +275,16 @@
 
   function onProgress() {
     const video = document.querySelector("video");
-    if (!video || video.paused || !state.duration || state.long || state.sent) {
-      return;
+    if (!video || video.paused) return;
+    // Duration is normally set by capture(), but captures go quiet once the
+    // track arms — and a transition reset can land before the new video's
+    // metadata has loaded (duration NaN), leaving state.duration at 0 and
+    // silently killing this track's threshold beat. Adopt it here instead:
+    // timeupdate is the one signal guaranteed to keep firing while playing.
+    if (!state.duration && isFinite(video.duration) && video.duration > 0) {
+      state.duration = Math.round(video.duration);
     }
+    if (!state.duration || state.long || state.sent) return;
     if (
       state.duration >= POLICY.live_min_played_sec &&
       video.currentTime >= thresholdSec(state.duration)
@@ -305,6 +323,41 @@
     }, ARM_CONFIRM_MS);
   }
 
+  let catchup = null; // bounded transition catch-up chain ({timer, tries}) or null
+
+  /**
+   * Bounded catch-up for committed transitions. YouTube flips the URL at
+   * navigation commit while getVideoData() can lag it by a second or more —
+   * and every capture trigger (play, router events, title observer) may fire
+   * inside that lag window, leaving state naming the finished track with no
+   * further event to correct it (the stuck-badge failure mode). When the URL
+   * and the player disagree, re-capture once per second until the player's
+   * video id catches up — or CATCHUP_TRIES elapse. Event-anchored: only ever
+   * started from a capture that observed the disagreement; never a poll loop.
+   */
+  function maybeCatchup() {
+    if (catchup) return;
+    const urlVid = videoIdFromUrl();
+    if (!urlVid) return;
+    const snap = playerSnapshot();
+    if (!snap.vid || snap.vid === urlVid) return; // caught up, or no player data
+    catchup = { timer: null, tries: 0 };
+    const step = () => {
+      if (!catchup) return;
+      catchup.timer = null;
+      capture(); // resets state once the player's vid flips
+      const u = videoIdFromUrl();
+      const s = playerSnapshot();
+      const caughtUp = !u || !s.vid || s.vid === u;
+      if (caughtUp || ++catchup.tries >= CATCHUP_TRIES) {
+        catchup = null; // done — events take over from here
+        return;
+      }
+      catchup.timer = setTimeout(step, 1000);
+    };
+    catchup.timer = setTimeout(step, 1000);
+  }
+
   function capture() {
     observeTitle(); // the <h1> can be replaced during navigation
     const snap = playerSnapshot();
@@ -319,16 +372,20 @@
         nowPlaying: false,
         lastPair: "",
         stablePair: false,
+        changedAt: Date.now(),
       });
       stopTicks();
       fetchPolicy();
     } else if (snap.title && snap.title !== state.title) {
       // Title moved under a known id. Benign in the player-ready race (the
-      // label appears after the id was set); also a transition where the DOM
-      // has flipped but the snapshot hasn't settled. Remember it, mark the
-      // pair unstable: now-eligible only once it stops changing.
+      // label appears after the id was set); also the transition straddle —
+      // getVideoData() flips video_id and title at DIFFERENT moments, so a
+      // pair can look stable while one half still belongs to the old track.
+      // Remember it, mark the pair unstable, and restart the settle window:
+      // now-eligible only once both fields stop changing for SETTLE_MS.
       state.title = snap.title;
       state.stablePair = false;
+      state.changedAt = Date.now();
     }
 
     const video = document.querySelector("video");
@@ -369,13 +426,21 @@
     state.lastPair = pair;
     if (
       video && !video.paused && !state.nowPlaying &&
-      state.videoId && state.title && state.stablePair
+      state.videoId && state.title && state.stablePair &&
+      Date.now() - state.changedAt >= SETTLE_MS
     ) {
+      // Settle window: the id and title must BOTH have been quiet for
+      // SETTLE_MS. Two captures a second apart can otherwise agree on a
+      // straddled pair (new video_id + lagging old title) mid-transition,
+      // fire an NP attributed to the previous track, and then block the
+      // correct one behind nowPlaying=true for the rest of its playback.
       state.nowPlaying = true;
       beat("track started", "now_playing");
     } else if (video && !video.paused && !state.nowPlaying) {
       scheduleArmCheck();
     }
+
+    maybeCatchup(); // URL/player disagreement → bounded re-capture chain
   }
 
   function attach(video) {
@@ -404,7 +469,10 @@
           // A transition is committed or in flight — the URL flips at
           // navigation commit even while player data still names the old
           // track. The new track's now_playing beat will replace the badge;
-          // nothing to clear, nothing to re-arm.
+          // nothing to clear, nothing to re-arm. But if every other capture
+          // trigger already fired inside the lag window, nothing else would
+          // ever correct state — so start the bounded catch-up chain here.
+          maybeCatchup();
           return;
         }
         if (cur === video && !video.paused && video.currentTime < 5) {

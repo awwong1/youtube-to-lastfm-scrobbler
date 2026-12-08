@@ -31,8 +31,11 @@ of a 30-second heartbeat.
   (Reading the id from the URL first — it flips at navigation commit, seconds
   before player data updates — let two captures agree on a *straddled* pair
   of new id + old title, fire a mis-attributed now-playing beat, and block
-  the correct one behind it.) `<h1>`/document.title and the URL remain
-  fallbacks when the player API is unavailable.
+  the correct one behind it.) Atomicity is per *call*, not across time —
+  during a transition `getVideoData()` flips `video_id` and `title` at
+  different moments, so consecutive captures can still agree on a straddled
+  pair; the settle window below closes that gap. `<h1>`/document.title and
+  the URL remain fallbacks when the player API is unavailable.
 - Track changes are detected entirely from events — YouTube's own SPA router
   (`yt-navigate-finish`, `yt-page-data-updated`), a patched
   `history.pushState`/`replaceState` (backstop for playlist "next" and
@@ -52,6 +55,16 @@ of a 30-second heartbeat.
   A stale-node guard additionally ignores `ended` events fired by a *swapped-
   out* video node. The server also collapses duplicate `now_playing` reports
   of the same track within a 10 s window into one Last.fm call.
+- **Transition settle & catch-up**: two guards for the autoplay-transition
+  window, both learned from live forensics. *Settle*: a now-playing beat also
+  requires `(video_id, title)` to have been quiet for 2.5 s — any change
+  restarts the window — because two captures a second apart can agree on a
+  straddled pair (new id + lagging old title), fire an NP attributed to the
+  previous track, and block the correct one behind `nowPlaying` for the rest
+  of its playback. *Catch-up*: when the URL names a different video than the
+  player, a bounded chain re-captures once per second until the player catches
+  up (or 10 tries elapse) — so state can never stay stuck on the finished
+  track when every other event fired inside the player-data lag window.
 - **Toolbar feedback**: the extension icon carries a status badge and a
   tooltip, and a popup lists the recent beats — see [Toolbar
   feedback](#toolbar-feedback-icon--badge) below.
@@ -66,7 +79,7 @@ stateDiagram-v2
     [*] --> Disarmed
     Disarmed --> Capturing: playback starts — play/playing event,<br/>yt-navigate-finish / yt-page-data-updated,<br/>or the one-shot arm confirmation (self-heal)
     Capturing --> Capturing: (video_id, title) still changing —<br/>playlist transition in progress
-    Capturing --> Live: pair stable across 2 captures →<br/>now_playing beat
+    Capturing --> Live: pair stable + quiet ≥ 2.5 s (settle) →<br/>now_playing beat
     Live --> Live: long-form with opt-in radio policy only:<br/>beat every 30 s → 5-minute slices (streamid)
     Live --> Scrobbled: played ≥ min(240 s, max(30 s, 25% × duration)) →<br/>scrobble beat
     Live --> Cleared: ended beat — track ended
@@ -80,11 +93,16 @@ stateDiagram-v2
 ```
 
 - **Capturing → Live** requires the `(video_id, title)` pair to be stable
-  across two consecutive captures. The pair comes from one atomic player
-  snapshot (`getVideoData()`), but even that updates in two steps during a
-  transition (id first, title a frame later) — and the URL/h1 fallback path
-  can straddle it outright. Two identical observations wait the window out so
-  a `now_playing` beat is never attributed to the track you left.
+  across two consecutive captures *and* quiet for 2.5 s (the settle window;
+  any id/title change restarts it). The pair comes from one atomic player
+  snapshot (`getVideoData()`), but that updates in steps during a transition
+  (id first, title later) — and the URL/h1 fallback path can straddle it
+  outright. Live testing showed stability alone is not enough: two captures a
+  second apart can agree on a straddled pair mid-transition, so the settle
+  window guarantees both halves belong to the same track before the beat
+  fires. A sibling bounded chain (`maybeCatchup`) covers the mirror case:
+  URL moved but player data lags → re-capture once per second until they
+  agree (max 10 tries), so state can never stay stuck on the finished track.
 - **Self-heal**: if the content script attaches *after* playback already
   started (tab restored at launch, extension reloaded mid-track), the
   play/playing events were missed. A one-shot confirmation timer (~1 s,
@@ -95,7 +113,10 @@ stateDiagram-v2
   `GET /`: `min(live_max_wait_sec, max(live_min_played_sec,
   live_fraction × duration))` — default `min(240 s, max(30 s, 25% ×
   duration))`. The client is a proposal; the server re-checks and holds
-  anything below its own gate.
+  anything below its own gate. Duration is normally learned from captures,
+  but those go quiet once a track arms — so `timeupdate` also adopts it if a
+  transition reset landed before the new video's metadata loaded (otherwise
+  that track's threshold beat dies silently with no error anywhere).
 - **Long-form** (above `max_track_duration_sec`) is a **single track** by
   default: one scrobble at the live threshold, like any video. Only when the
   policy opts into radio slicing (`radio_slice_long_form = true`) does it stay
