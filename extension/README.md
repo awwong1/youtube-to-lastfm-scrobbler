@@ -24,13 +24,15 @@ of a 30-second heartbeat.
   scrobble when the live threshold is met, exactly like any other video.
   (A beat every 30 s *while playing* only happens when the service policy
   opts into radio slicing: `radio_slice_long_form = true`.)
-- **Track identity is one snapshot, ordered by signal speed**: the video id
-  comes from the URL's `?v=` first — it flips at navigation commit, *before*
-  `getVideoData()` updates, so transitions are seen immediately instead of
-  through stale player data. The title comes from `#movie_player.getVideoData()`
-  (one object with the id — no DOM race), with `<h1>`/document.title as
-  fallbacks. Any brief id/title disagreement during a transition is held by
-  the stability guard, so a mismatched pair never fires a beat.
+- **Track identity is one atomic snapshot**: both the video id and title come
+  from `#movie_player.getVideoData()` — ONE object, so they flip *together*.
+  That atomicity is load-bearing: the stability guard treats "pair stopped
+  changing" as consistent, which only holds when both halves move as one.
+  (Reading the id from the URL first — it flips at navigation commit, seconds
+  before player data updates — let two captures agree on a *straddled* pair
+  of new id + old title, fire a mis-attributed now-playing beat, and block
+  the correct one behind it.) `<h1>`/document.title and the URL remain
+  fallbacks when the player API is unavailable.
 - Track changes are detected entirely from events — YouTube's own SPA router
   (`yt-navigate-finish`, `yt-page-data-updated`), a patched
   `history.pushState`/`replaceState` (backstop for playlist "next" and
@@ -44,8 +46,9 @@ of a 30-second heartbeat.
   the arming state while player data still named the finished track —
   re-firing its now-playing beat a second later (duplicate NPs; Last.fm's
   badge stuck on the previous track). So `ended` waits ~1.2 s and classifies:
-  player already moved on → do nothing (the new track's NP replaces the
-  badge); replay from the top → re-arm; genuine end → clear the indicator.
+  URL or player data already names another video (transition committed or in
+  flight) → do nothing (the new track's NP replaces the badge); replay from
+  the top → re-arm; genuine end → clear the indicator.
   A stale-node guard additionally ignores `ended` events fired by a *swapped-
   out* video node. The server also collapses duplicate `now_playing` reports
   of the same track within a 10 s window into one Last.fm call.

@@ -135,16 +135,18 @@
   /**
    * Snapshot of what the player is actually playing.
    *
-   * Video id: the URL's ?v= FIRST. It flips at navigation commit (pushState),
-   * before getVideoData() updates — so a capture taken during an autoplay
-   * transition sees the NEW id immediately instead of stale player data
-   * (which used to re-arm a now_playing beat for the track that just ended).
-   * The stability guard still waits out the title lag, so a mismatched pair
-   * never fires a beat.
+   * BOTH fields come from getVideoData() when available — ONE object, so id
+   * and title flip together. That atomicity is load-bearing: the stability
+   * guard waits for a pair to stop changing across captures, which only
+   * means "consistent" when both halves move as one. (Reading the id from
+   * the URL first — which flips at navigation commit, seconds before player
+   * data updates — let two consecutive captures agree on a STRADDLED pair
+   * (new id + old title), fire a mis-attributed now_playing beat, and then
+   * block the correct one behind nowPlaying=true. The URL is still used by
+   * the deferred-ended check to recognize a committed transition.)
    *
-   * Title: getVideoData() first (one object with the id — no DOM race),
-   * h1/document.title as fallbacks. URL/h1 remain the fallback for both when
-   * the player API is unavailable (older builds, music.youtube.com quirks).
+   * h1/document.title and the URL remain fallbacks when the player API is
+   * unavailable (older builds, music.youtube.com quirks).
    */
   function playerSnapshot() {
     let data = null;
@@ -156,7 +158,7 @@
     } catch {
       /* player mid-swap — fall through to the URL/h1 path */
     }
-    const vid = videoIdFromUrl() || (data && data.video_id) || "";
+    const vid = (data && data.video_id) || videoIdFromUrl() || "";
     const title = cleanTitle((data && data.title) || currentTitle());
     return { vid, title };
   }
@@ -343,9 +345,15 @@
       setTimeout(() => {
         const snap = playerSnapshot();
         const cur = document.querySelector("video");
-        if (snap.vid && snap.vid !== state.videoId) {
-          // The player has already moved on — a capture is mid-flight and
-          // the new track's now_playing beat will replace the badge.
+        const urlVid = videoIdFromUrl();
+        if (
+          (snap.vid && snap.vid !== state.videoId) ||
+          (urlVid && urlVid !== state.videoId)
+        ) {
+          // A transition is committed or in flight — the URL flips at
+          // navigation commit even while player data still names the old
+          // track. The new track's now_playing beat will replace the badge;
+          // nothing to clear, nothing to re-arm.
           return;
         }
         if (cur === video && !video.paused && video.currentTime < 5) {
